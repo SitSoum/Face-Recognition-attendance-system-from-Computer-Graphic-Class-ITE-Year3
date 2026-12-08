@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 96 96" role="img" aria-labelledby="title">
+<title id="title">Attendance app icon</title>
+<rect width="96" height="96" rx="21.12" fill="#C4F32A"/>
+<g fill="none" stroke="#121411" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M17 32v-9a6 6 0 0 1 6-6h9 M64 17h9a6 6 0 0 1 6 6v9 M17 64v9a6 6 0 0 0 6 6h9"/>
+  <path d="m67.5 73.2 6 6L83 68.8"/>
+  <path d="M48 27c12.2 0 21 8.5 21 20.4v3.2C69 62.5 60.2 70 48 70s-21-7.5-21-19.4v-3.2C27 35.5 35.8 27 48 27Z"/>
+  <path d="M40.5 54.9c4.1 4.6 10.9 4.6 15 0"/>
+</g>
+<g fill="#121411">
+  <circle cx="40.3" cy="44.6" r="2.65"/>
+  <circle cx="55.7" cy="44.6" r="2.65"/>
+</g>
+</svg>

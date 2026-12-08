@@ -16,7 +16,7 @@ export default function Navbar({ dark, onToggleTheme }) {
   return (
     <aside className="app-nav">
       <NavLink to="/" className="app-brand">
-        <span className="brand-mark" aria-hidden="true"><HiUserGroup /></span>
+        <img className="brand-mark" src="/attendance-icon.svg" alt="" width="36" height="36" />
         Attendance
       </NavLink>
       <nav aria-label="Main navigation">
