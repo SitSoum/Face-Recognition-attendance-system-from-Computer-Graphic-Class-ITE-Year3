@@ -14,8 +14,11 @@ Browser (React, :5173)  ->  Go gateway (:8000)  ->  Python service (:8001)  ->  
 * Face recognition using ArcFace
 * Attendance management
 * Go HTTP gateway in front of the Python API
-* Class schedules with a grace period (Present / Late)
-* Excel export of attendance (register and check-in log)
+* Student IDs: an optional, unique school ID for each student
+* Check-out: the last time the camera sees a student during class
+* Class schedules with late and early-leave minutes (on time, late, left early)
+* Times shown in the class camera's time zone, with the UTC offset
+* Excel export of attendance (daily log and register)
 * React frontend
 * Supabase integration
 
@@ -111,17 +114,64 @@ go vet ./...
 
 ## Using the app
 
-To export, open **Attendance**, select a class and date range, then choose
-**Load records** and **Export Excel**. The workbook contains a register and a
-check-in log. Blank register cells mean there is no saved mark for that student
-and date. Dates come from saved attendance records and times display in UTC.
+### Students and student IDs
 
-In **Classes**, set the start time, end time, time zone and grace period.
-An end before the start belongs to the next local day. Scheduled classes
-accept check-ins during the class session and classify them as late after the
-grace cutoff. Use the date picker under the schedule to preview UTC times.
-The backend stores schedules in its local SQLite file. Set
-ATTENDANCE_SCHEDULE_DB to choose a persistent location per deployment.
+In **Students**, choose **Add student** or open a student and choose **Edit**.
+**Student ID** is the school's own ID, such as `e20210123`. It is optional,
+must be unique (saving a duplicate shows "Another student already has the ID
+…"), and is stored in `students.student_code`. The ID shows in the student
+list, the class roster, today's attendance, the Attendance page and the Excel
+export, and the student search matches names and IDs. A student without an ID
+appears in the export under the app's internal ID, with a note.
+
+### Class schedules, late and leaving early
+
+Open a class in **Classes** and set its start time, end time and time zone.
+The time zone is where the class camera is, such as `Asia/Phnom_Penh`; every
+time in the app and the export uses that clock, with its UTC offset beside it.
+An end before the start belongs to the next local day.
+
+Two settings decide the status of each check-in:
+
+* **Late, minutes after start:** a first check-in more than this many minutes
+  after the start is marked Late.
+* **Leaving early, minutes before end:** a check-out more than this many minutes
+  before the end counts as leaving early.
+
+The form shows the result as clock times, for example "Arriving after 08:10 is
+late" and "Leaving before 09:45 is early", with a bar across the class hours.
+The two settings together must be shorter than the class. Use **Check a date**
+to see the saved times for one date where clocks change for summer time.
+Schedules are stored in the backend's local SQLite file; set
+`ATTENDANCE_SCHEDULE_DB` to choose a persistent location per deployment.
+
+### Check-in and check-out
+
+The camera records a check-in the first time it recognizes a student during
+class, once per class date. Check-out is the last time the camera sees that
+student during class: it moves forward at most once a minute while the student
+stays in view, and again whenever they come back into view. It never moves back
+and is not recorded after the class ends. It is stored in
+`attendance.check_out`.
+
+Leaving early is decided only once the class has ended. A student seen only at
+check-in counts as leaving early, so keep the camera running until the class
+ends. Hours logged is check-out minus check-in.
+
+### Exporting to Excel
+
+Open **Attendance**, select a class and date range, then choose **Load
+records** and **Export Excel**. The workbook has two sheets:
+
+* **Daily log:** class details, the attendance key and one row per student and
+  date with ID, name, check-in, check-out, UTC offset, status, minutes late,
+  minutes left early and hours logged.
+* **Register:** one row per student and one column per recorded date, with
+  totals for each code.
+
+Status codes: **A** attended, **L** late, **E** left early, **LE** late and left
+early, **X** absent. Students on the class roster with no check-in on a recorded
+date are marked X, including today's date while the class may still be running.
 
 ## Getting Started
 
@@ -169,7 +219,15 @@ SUPABASE_SERVICE_KEY=your_supabase_service_key
 
 Do not commit `.env` files to GitHub.
 
-### 4. Frontend Setup
+### 4. Database Setup
+
+The student ID and check-out need two columns that the original tables do not
+have. Open the Supabase dashboard, go to **SQL Editor**, paste the contents of
+`backend-gpu/migrations/2026-12-08_student_code_and_check_out.sql` and run it.
+The script is safe to run more than once. Until it has run, the students,
+roster and attendance requests fail.
+
+### 5. Frontend Setup
 
 Open another terminal:
 
@@ -194,7 +252,7 @@ VITE_API_URL=http://localhost:8000
 `VITE_API_URL` points at the Go gateway. Use the public key here; the service
 key stays in the backend.
 
-### 5. Go Setup
+### 6. Go Setup
 
 Install Go 1.22 or later, then build once to check it:
 
