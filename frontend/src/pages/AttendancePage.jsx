@@ -150,7 +150,8 @@ export default function AttendancePage() {
                     </td>
                   </tr>
                   <tr className="check-in-detail" hidden={!open} id={"check-in-" + record.id}>
-                    <td colSpan={6}>
+                    {/* Spans the four columns shown at the widths where this detail row appears. */}
+                    <td colSpan={4}>
                       <dl>
                         <div><dt>Student ID</dt><dd>{record.student_code || "Not set"}</dd></div>
                         <div><dt>Check-in</dt><dd><LocalTime value={record.timestamp} zone={zone} /></dd></div>
@@ -162,11 +163,12 @@ export default function AttendancePage() {
                 </Fragment>
               );
             })}
-            {pending !== "load" && pages.rows.length === 0 && (
-              <tr><td className="empty-table" colSpan={6}>{current ? "No attendance recorded for this range." : "Select a class and date range to load records."}</td></tr>
-            )}
           </tbody>
         </table>
+        {/* Outside the table, so its width never adds phantom columns when some are hidden. */}
+        {pending !== "load" && pages.rows.length === 0 && (
+          <p className="table-empty">{current ? "No attendance recorded for this range." : "Select a class and date range to load records."}</p>
+        )}
         <Pagination controls={pages} label="attendance" />
       </div>
     </section>
