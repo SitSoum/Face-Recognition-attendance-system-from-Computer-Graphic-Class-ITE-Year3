@@ -17,7 +17,10 @@ class ClassSchedule(BaseModel):
     start_time: time
     end_time: time
     time_zone: str = Field(default=DEFAULT_ZONE, max_length=80)
+    # Arriving more than this many minutes after the start counts as late.
     grace_minutes: int = Field(default=0, ge=0, le=1439)
+    # Leaving more than this many minutes before the end counts as leaving early.
+    early_leave_minutes: int = Field(default=0, ge=0, le=1439)
 
     @field_validator("time_zone")
     @classmethod
@@ -41,8 +44,8 @@ class ClassSchedule(BaseModel):
         end = datetime.combine(date.min, self.end_time)
         if end < start:
             end += timedelta(days=1)
-        if timedelta(minutes=self.grace_minutes) >= end - start:
-            raise ValueError("Grace minutes must be shorter than the class duration.")
+        if timedelta(minutes=self.grace_minutes + self.early_leave_minutes) >= end - start:
+            raise ValueError("Late minutes plus early-leave minutes must be shorter than the class.")
         return self
 
 
@@ -83,6 +86,9 @@ def schedule_store():
                     grace_minutes INTEGER NOT NULL
                 )
             """)
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(class_schedules)")}
+            if "early_leave_minutes" not in columns:
+                connection.execute("ALTER TABLE class_schedules ADD COLUMN early_leave_minutes INTEGER NOT NULL DEFAULT 0")
             yield connection
     finally:
         connection.close()
@@ -92,22 +98,26 @@ def load_schedule(subject_id: int) -> ClassSchedule | None:
     """Return the saved settings for a class ID, if that class has a schedule."""
     with schedule_store() as connection:
         row = connection.execute(
-            "SELECT start_time, end_time, time_zone, grace_minutes FROM class_schedules WHERE subject_id = ?",
+            "SELECT start_time, end_time, time_zone, grace_minutes, early_leave_minutes FROM class_schedules WHERE subject_id = ?",
             (subject_id,),
         ).fetchone()
-    return ClassSchedule(start_time=row[0], end_time=row[1], time_zone=row[2], grace_minutes=row[3]) if row else None
+    if not row:
+        return None
+    return ClassSchedule(start_time=row[0], end_time=row[1], time_zone=row[2], grace_minutes=row[3], early_leave_minutes=row[4])
 
 
 def save_schedule(subject_id: int, schedule: ClassSchedule) -> None:
     """Insert or replace the recurring clock settings for the identified class."""
     with schedule_store() as connection:
         connection.execute("""
-            INSERT INTO class_schedules (subject_id, start_time, end_time, time_zone, grace_minutes)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO class_schedules (subject_id, start_time, end_time, time_zone, grace_minutes, early_leave_minutes)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(subject_id) DO UPDATE SET
                 start_time = excluded.start_time, end_time = excluded.end_time,
-                time_zone = excluded.time_zone, grace_minutes = excluded.grace_minutes
-        """, (subject_id, schedule.start_time.isoformat(), schedule.end_time.isoformat(), schedule.time_zone, schedule.grace_minutes))
+                time_zone = excluded.time_zone, grace_minutes = excluded.grace_minutes,
+                early_leave_minutes = excluded.early_leave_minutes
+        """, (subject_id, schedule.start_time.isoformat(), schedule.end_time.isoformat(), schedule.time_zone,
+              schedule.grace_minutes, schedule.early_leave_minutes))
 
 
 def local_to_utc(local: datetime, zone: ZoneInfo, fold: int | None = None) -> datetime:
@@ -150,9 +160,39 @@ def session_times(schedule: ClassSchedule, on: date) -> tuple[datetime, datetime
     start = local_to_utc(datetime.combine(on, schedule.start_time), zone)
     end = local_to_utc(datetime.combine(out_date, schedule.end_time), zone)
     cutoff = start + timedelta(minutes=schedule.grace_minutes)
-    if cutoff >= end:
-        raise ValueError("This date leaves no class time after the grace period.")
+    if cutoff >= end - timedelta(minutes=schedule.early_leave_minutes):
+        raise ValueError("This date leaves no class time between the late and early-leave limits.")
     return start, cutoff, end
+
+
+def early_before(schedule: ClassSchedule, end: datetime) -> datetime:
+    """Return the instant before which leaving counts as leaving early."""
+    return end - timedelta(minutes=schedule.early_leave_minutes)
+
+
+def describe_attendance(schedule: ClassSchedule | None, on: date, check_in: datetime | None,
+                        check_out: datetime | None, now: datetime) -> dict:
+    """Work out minutes late, the departure, minutes early and hours in class for one record.
+
+    The check-out is the last time the camera saw the student; with no later sighting it is the check-in.
+    Leaving early is only decided once the class has ended, since the student may still be seen.
+    """
+    left = check_out or check_in
+    result = {"minutes_late": None, "left_early": False, "minutes_early": None, "hours": None}
+    if check_in and check_out and check_out > check_in:
+        result["hours"] = round((check_out - check_in).total_seconds() / 3600, 2)
+    if not schedule or not check_in:
+        return result
+    try:
+        start, cutoff, end = session_times(schedule, on)
+    except (ValueError, OverflowError):
+        return result
+    if check_in > cutoff:
+        result["minutes_late"] = int((check_in - start).total_seconds() // 60)
+    if now >= end and left < early_before(schedule, end):
+        result["left_early"] = True
+        result["minutes_early"] = int((end - left).total_seconds() // 60)
+    return result
 
 
 def schedule_window(schedule: ClassSchedule, on: date | None = None) -> dict:
@@ -165,5 +205,6 @@ def schedule_window(schedule: ClassSchedule, on: date | None = None) -> dict:
         "overnight": schedule.end_time < schedule.start_time,
         "start": describe_instant(start, zone),
         "late_after": describe_instant(cutoff, zone),
+        "early_before": describe_instant(early_before(schedule, end), zone),
         "end": describe_instant(end, zone),
     }

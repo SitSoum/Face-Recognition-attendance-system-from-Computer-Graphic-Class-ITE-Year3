@@ -1,24 +1,20 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Button } from "react-aria-components";
+import AttendanceTags from "../components/AttendanceTags";
 import IconAction from "../components/IconAction";
 import { HiChevronDown, HiDownload, HiSearch } from "react-icons/hi";
 import { useSearchParams } from "react-router-dom";
 
 import { CalendarPicker, ChoicePicker } from "../components/Pickers";
+import { FieldSkeleton, Skeleton, SkeletonTableRows } from "../components/Skeleton";
 import { Pagination } from "../components/Pagination";
 import { usePagination } from "../lib/pagination";
 import { showFailure, showSuccess } from "../lib/alerts";
 import { apiJSON, apiRequest } from "../lib/api";
+import { LocalTime, ZoneLabel } from "../components/LocalTime";
+import { useClassZone } from "../lib/time";
 
-const timeInUTC = new Intl.DateTimeFormat("en-GB", { timeStyle: "medium", timeZone: "UTC" });
 const today = new Date().toISOString().slice(0, 10);
-
-/** Format an ISO timestamp using the workbook's UTC time convention. */
-function formatTime(timestamp) {
-  return timestamp
-    ? timeInUTC.format(new Date(timestamp))
-    : "—";
-}
 
 /** Show the attendance list and export the currently loaded class and period. */
 export default function AttendancePage() {
@@ -39,6 +35,8 @@ export default function AttendancePage() {
   const validRange = Boolean(startDate && endDate && startDate <= endDate);
   const current = result?.query === query ? result : null;
   const pages = usePagination(current?.records || [], query, 15);
+  // Check-in times read as the clock where the class's camera is.
+  const zone = useClassZone(selectedClass);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -97,9 +95,11 @@ export default function AttendancePage() {
         <IconAction label={pending === "export" ? "Exporting attendance" : "Export Excel"} icon={HiDownload} variant="primary" isDisabled={!current || Boolean(pending)} onPress={() => run("export")} />
       </header>
       <form className="filters" onSubmit={(event) => { event.preventDefault(); run("load"); }}>
-        <ChoicePicker label="Class" value={selectedClass} onChange={(id) => setSelectedClass(String(id || ""))}
-          disabled={loadingClasses || Boolean(pending)} placeholder={loadingClasses ? "Loading classes…" : "No classes"}
-          options={classes.map((item) => ({ id: String(item.id), label: item.name + (item.deleted ? " (Archived)" : "") }))} />
+        {loadingClasses ? <FieldSkeleton label="Classes" /> : (
+          <ChoicePicker label="Class" value={selectedClass} onChange={(id) => setSelectedClass(String(id || ""))}
+            disabled={Boolean(pending)} placeholder="No classes"
+            options={classes.map((item) => ({ id: String(item.id), label: item.name + (item.deleted ? " (Archived)" : "") }))} />
+        )}
         <CalendarPicker label="Start date" value={startDate} disabled={Boolean(pending)} onChange={setStartDate} />
         <CalendarPicker label="End date" value={endDate} minimum={startDate} disabled={Boolean(pending)} onChange={setEndDate} />
         <IconAction label={pending === "load" ? "Loading attendance" : "Load records"} icon={HiSearch} type="submit" isDisabled={!selectedClass || !validRange || Boolean(pending)} />
@@ -110,27 +110,37 @@ export default function AttendancePage() {
       <div className="table-frame">
         <div className="register-heading">
           <h2>Check-ins</h2>
-          <span className="register-count" aria-live="polite">{current ? current.records.length.toLocaleString() : "—"}</span>
+          <ZoneLabel zone={zone} />
+          <span className="register-count muted" aria-live="polite">{current ? current.records.length.toLocaleString() : "—"}</span>
         </div>
         <table className="data-table attendance-table">
           <thead>
             <tr>
               <th scope="col">Student</th><th scope="col">Date</th>
-              <th scope="col" className="wide-cell">Time (UTC)</th><th scope="col">Status</th>
+              <th scope="col" className="wide-cell">Check-in</th><th scope="col" className="wide-cell">Check-out</th><th scope="col">Status</th>
               <th scope="col" className="compact-cell"><span className="sr-only">Details</span></th>
             </tr>
           </thead>
           <tbody>
-            {pages.rows.map((record) => {
+            {pending === "load" && <SkeletonTableRows label="Loading attendance" rows={6} cells={[
+              { width: ["62%", "48%", "70%", "55%", "44%", "58%"] },
+              { width: 86 },
+              { className: "wide-cell", width: 64 },
+              { className: "wide-cell", width: 64 },
+              { render: () => <Skeleton width={68} height={24} radius={12} /> },
+              { className: "compact-cell", render: () => <Skeleton width={36} height={36} radius={8} /> },
+            ]} />}
+            {pending !== "load" && pages.rows.map((record) => {
               const open = expanded?.id === record.id && expanded.query === query;
               const name = record.student_name || "Unknown";
               return (
                 <Fragment key={record.id}>
                   <tr className={open ? "check-in-open" : undefined}>
-                    <td className="student-name">{name}</td>
+                    <td className="student-name">{name}{record.student_code && <span className="id-tag">{record.student_code}</span>}</td>
                     <td className="attendance-date">{record.date}</td>
-                    <td className="wide-cell">{formatTime(record.timestamp)}</td>
-                    <td><span className="status-pill" data-status={record.status?.toLowerCase()}>{record.status || "Unspecified"}</span></td>
+                    <td className="wide-cell"><LocalTime value={record.timestamp} zone={zone} /></td>
+                    <td className="wide-cell"><LocalTime value={record.check_out} zone={zone} /></td>
+                    <td><AttendanceTags record={record} /></td>
                     <td className="compact-cell">
                       <Button className="row-chevron" aria-expanded={open} aria-controls={"check-in-" + record.id}
                         aria-label={"Details for " + name + " on " + record.date}
@@ -140,18 +150,20 @@ export default function AttendancePage() {
                     </td>
                   </tr>
                   <tr className="check-in-detail" hidden={!open} id={"check-in-" + record.id}>
-                    <td colSpan={4}>
+                    <td colSpan={6}>
                       <dl>
-                        <div><dt>Student ID</dt><dd>{record.student_id}</dd></div>
-                        <div><dt>Time (UTC)</dt><dd>{formatTime(record.timestamp)}</dd></div>
+                        <div><dt>Student ID</dt><dd>{record.student_code || "Not set"}</dd></div>
+                        <div><dt>Check-in</dt><dd><LocalTime value={record.timestamp} zone={zone} /></dd></div>
+                        <div><dt>Check-out</dt><dd><LocalTime value={record.check_out} zone={zone} /></dd></div>
+                        <div><dt>Hours</dt><dd>{record.hours ?? "—"}</dd></div>
                       </dl>
                     </td>
                   </tr>
                 </Fragment>
               );
             })}
-            {pages.rows.length === 0 && (
-              <tr><td className="empty-table" colSpan={4}>{current ? "No attendance recorded for this range." : "Select a class and date range to load records."}</td></tr>
+            {pending !== "load" && pages.rows.length === 0 && (
+              <tr><td className="empty-table" colSpan={6}>{current ? "No attendance recorded for this range." : "Select a class and date range to load records."}</td></tr>
             )}
           </tbody>
         </table>

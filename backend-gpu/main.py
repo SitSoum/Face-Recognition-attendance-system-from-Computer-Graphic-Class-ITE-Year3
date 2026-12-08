@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from httpx import RequestError
@@ -10,6 +12,8 @@ from app.routers.student_subject_router import router as student_subject_router
 
 from fastapi.middleware.cors import CORSMiddleware
 
+logger = logging.getLogger("uvicorn.error")
+
 app = FastAPI(title="Face Recognition API")
 app.add_middleware(
     CORSMiddleware,
@@ -19,8 +23,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 @app.exception_handler(RequestError)
-async def handle_data_connection_failure(_request: Request, _error: RequestError):
+async def handle_data_connection_failure(request: Request, error: RequestError):
     """Report an unavailable upstream data service without exposing connection details."""
+    logger.warning("Supabase request failed for %s %s: %r", request.method, request.url.path, error)
     return JSONResponse(
         status_code=503,
         content={"detail": "Could not reach the attendance data service. Check the Supabase connection."},

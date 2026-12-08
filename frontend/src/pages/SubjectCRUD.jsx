@@ -1,8 +1,15 @@
 import { useEffect, useRef, useState } from "react";
+import { Heading } from "react-aria-components";
 import { HiArchive, HiCalendar, HiCheck, HiPencil, HiPlus, HiRefresh, HiReply, HiUserGroup, HiX } from "react-icons/hi";
+import { ClassRow } from "../components/ClassRow";
+import InfoTip from "../components/InfoTip";
+import { StudentAvatar } from "../components/studentCRUD/StudentList";
 import IconAction, { IconLink } from "../components/IconAction";
 import ClassSchedule from "../components/studentCRUD/ClassSchedule";
 import { Pagination } from "../components/Pagination";
+import SideDrawer from "../components/SideDrawer";
+import { Skeleton, SkeletonList } from "../components/Skeleton";
+import TextField from "../components/TextField";
 import { usePagination } from "../lib/pagination";
 import { confirmAction, showFailure, showSuccess } from "../lib/alerts";
 import { apiJSON } from "../lib/api";
@@ -14,6 +21,8 @@ const input = "w-full";
 export default function SubjectCRUD() {
   const [subjects, setSubjects] = useState([]);
   const [selected, setSelected] = useState(null);
+  // The drawer closes before `selected` clears, so its content stays put while it slides out.
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [form, setForm] = useState(null);
   const [name, setName] = useState("");
   const [search, setSearch] = useState("");
@@ -24,6 +33,10 @@ export default function SubjectCRUD() {
 
   const [error, setError] = useState("");
   const [details, setDetails] = useState(null);
+  // Row extras: every student (for counts and faces) plus each shown class's schedule and today's check-ins.
+  const [students, setStudents] = useState([]);
+  const [summaries, setSummaries] = useState({});
+  const [summaryRefresh, setSummaryRefresh] = useState(0);
   const [progress, setProgress] = useState("");
   const modelRequest = useRef(null);
 
@@ -44,6 +57,30 @@ export default function SubjectCRUD() {
   }, [refresh]);
 
   useEffect(() => {
+    const controller = new AbortController();
+    apiJSON("/students", { signal: controller.signal }).then(setStudents).catch(() => { /* Rows fall back to zero students. */ });
+    return () => controller.abort();
+  }, [refresh, summaryRefresh]);
+
+  const shownIds = classPages.rows.map((item) => item.id).join(",");
+  useEffect(() => {
+    if (!shownIds) return;
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    shownIds.split(",").map(Number).forEach((id) => {
+      Promise.allSettled([
+        apiJSON("/subjects/" + id + "/schedule", options),
+        apiJSON("/attendance/today?subject_id=" + id, options),
+      ]).then(([schedule, today]) => {
+        if (controller.signal.aborted) return;
+        const present = today.status === "fulfilled" ? new Set(today.value.map((row) => row.student_id)).size : null;
+        setSummaries((current) => ({ ...current, [id]: { schedule: schedule.status === "fulfilled" ? schedule.value.schedule : null, present } }));
+      });
+    });
+    return () => controller.abort();
+  }, [shownIds, summaryRefresh]);
+
+  useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
     const options = { signal: controller.signal };
@@ -62,6 +99,21 @@ export default function SubjectCRUD() {
   }, [selected, refresh]);
 
   useEffect(() => () => modelRequest.current?.abort(), []);
+
+  /** Show the given class in the side drawer. */
+  function openDrawer(id) {
+    setSelected(id);
+    setForm(null);
+    setError("");
+    setDrawerOpen(true);
+  }
+
+  /** Slide the drawer out; a rename in progress is dropped with it. */
+  function closeDrawer() {
+    setDrawerOpen(false);
+    setSummaryRefresh((value) => value + 1);
+    if (form === "rename") setForm(null);
+  }
 
   /** Open the name form for creation or for the supplied class. */
   function openForm(item = null) {
@@ -161,95 +213,121 @@ export default function SubjectCRUD() {
   const selectedDetails = details?.id === selected ? details : null;
   const rosterPages = usePagination(selectedDetails?.roster || [], selected, 10);
 
+  const nameForm = (
+    <form onSubmit={save} className={form === "rename" ? "drawer-section" : "card mb-5"}>
+      <div className="flex flex-wrap items-end gap-2">
+        <TextField autoFocus id="class-name" label={form === "add" ? "New class name" : "Rename class"} className="flex-1 min-w-[176px]"
+          value={name} maxLength={120} required onChange={(event) => setName(event.target.value)} />
+        <IconAction label="Save class" icon={HiCheck} variant="primary" type="submit" isDisabled={busy || !name.trim()} />
+        <IconAction label="Cancel class edit" icon={HiX} isDisabled={busy} onPress={() => setForm(null)} />
+      </div>
+    </form>
+  );
+
   return (
     <section className="app-page">
       <header className="page-heading">
-        <h1 className="text-3xl font-bold tracking-tight">Class management</h1>
+        <h1>Class management</h1>
         <IconAction label="Add class" icon={HiPlus} variant="primary" isDisabled={busy} onPress={() => openForm()} />
       </header>
 
       {error && <p role="alert" className="message error">{error}</p>}
-      {form && (
-        <form onSubmit={save} className="card mb-5">
-          <label htmlFor="class-name" className="mb-2 block font-semibold">{form === "add" ? "New class name" : "Rename class"}</label>
-          <div className="flex flex-wrap gap-2">
-            <input autoFocus id="class-name" className={input + " flex-1 min-w-[176px]"} value={name} maxLength={120} required onChange={(event) => setName(event.target.value)} />
-            <IconAction label="Save class" icon={HiCheck} variant="primary" type="submit" isDisabled={busy || !name.trim()} />
-            <IconAction label="Cancel class edit" icon={HiX} isDisabled={busy} onPress={() => setForm(null)} />
-          </div>
-        </form>
-      )}
+      {form === "add" && nameForm}
 
-      <div className="class-layout">
-        <div className="card directory">
+      <div className="card directory">
+        <div className="directory-tools">
           <div className="segmented" aria-label="Class status">
             {["active", "archived"].map((status) => (
-              <button key={status} className="segment" aria-pressed={view === status} disabled={busy} onClick={() => { setView(status); setSelected(null); setForm(null); }}>
+              <button key={status} className="segment" aria-pressed={view === status} disabled={busy} onClick={() => { setView(status); setDrawerOpen(false); setSelected(null); setForm(null); }}>
                 {status === "active" ? "Active" : "Archived"}
               </button>
             ))}
           </div>
-          <input type="search" className={input} aria-label="Search class names" placeholder="Search classes" value={search} onChange={(event) => setSearch(event.target.value)} />
-          <ul className="mt-3 grid gap-1">
-            {classPages.rows.map((item) => (
-              <li key={item.id}>
-                <button className="directory-item"
-                  aria-pressed={selected === item.id} aria-label={item.name} disabled={busy} onClick={() => { setSelected(item.id); setForm(null); setError(""); }}>
-                  <span>{item.name}</span><span className="directory-id">#{item.id}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-          <Pagination controls={classPages} label="class" />
-          {loading && <p className="mt-3 text-sm muted">Loading classes...</p>}
-          {!loading && visible.length === 0 && <p className="mt-3 text-sm muted">No matching classes.</p>}
-          {!loading && error && <button className={button + " mt-3"} onClick={() => { setError(""); setLoading(true); setRefresh((value) => value + 1); }}>Reload classes</button>}
+          <TextField type="search" label="Search classes" className={input} value={search} onChange={(event) => setSearch(event.target.value)} />
         </div>
-
-        <div className="card">
-          {!subject ? <p className="muted">Select a class to view its settings and roster.</p> : (
-            <>
-              <div className="class-profile-header">
-                <div>
-                  <h2 className="break-words text-xl font-bold">{subject.name}</h2>
-                  <div className="class-meta"><span>Class #{subject.id}</span><span className="class-state">{subject.deleted ? "Archived" : "Active"}</span></div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {!subject.deleted && <IconAction label="Rename class" icon={HiPencil} isDisabled={busy} onPress={() => openForm(subject)} />}
-                  <IconAction label={subject.deleted ? "Restore class" : "Archive class"} icon={subject.deleted ? HiReply : HiArchive} isDisabled={busy} onPress={() => setArchived(!subject.deleted)} />
-                  <IconLink label="View class attendance" icon={HiCalendar} to={"/attendance?class=" + subject.id} />
-                </div>
-              </div>
-
-              <ClassSchedule key={subject.id} subject={subject} />
-              <div className="model-status">
-                <div>
-                  <h3 className="font-semibold">Face model</h3>
-                  <p className="text-sm muted">{!selectedDetails ? "Loading model..." : selectedDetails.count === null ? "Model count unavailable" : selectedDetails.count + (selectedDetails.count === 1 ? " student in model" : " students in model")}</p>
-                  {progress && <p role="status" className="mt-1 text-sm muted">{progress}</p>}
-                </div>
-                {!subject.deleted && <IconAction label="Rebuild model" icon={HiRefresh} onPress={rebuild} isDisabled={busy || !selectedDetails?.roster?.length} />}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h3 className="font-semibold">Roster {selectedDetails?.roster && "(" + selectedDetails.roster.length + ")"}</h3>
-                <IconLink label="Manage students" icon={HiUserGroup} to="/students" />
-              </div>
-              {!selectedDetails && <p className="mt-3 text-sm muted">Loading roster...</p>}
-              {selectedDetails && !selectedDetails.roster && <p className="mt-3 text-sm message error">Could not load the roster.</p>}
-              {selectedDetails?.roster?.length === 0 && <p className="mt-3 text-sm muted">No students enrolled.</p>}
-              <ul className="mt-2 max-h-72 divide-y  overflow-auto">
-                {rosterPages.rows.map((student) => (
-                  <li key={student.id} className="roster-item">
-                    <span>{student.name}</span><span className="muted">#{student.id}</span>
-                  </li>
-                ))}
-              </ul>
-              <Pagination controls={rosterPages} label="roster" />
-            </>
-          )}
-        </div>
+        {!loading && visible.length > 0 && (
+          <div className="class-columns" aria-hidden="true">
+            <span>Class</span><span>Schedule</span><span>Today</span><span>Students</span>
+          </div>
+        )}
+        <ul className="directory-list class-list" hidden={loading}>
+          {classPages.rows.map((item) => (
+            <li key={item.id}>
+              <ClassRow subject={item} summary={summaries[item.id]} isOpen={drawerOpen && selected === item.id} disabled={busy}
+                roster={students.filter((student) => student.subjects?.some((entry) => entry.id === item.id))}
+                onOpen={() => openDrawer(item.id)} />
+            </li>
+          ))}
+        </ul>
+        <Pagination controls={classPages} label="class" />
+        {loading && <div className="mt-3 px-3"><SkeletonList label="Loading classes" rows={4} height={15} gap={22} widths={["62%", "40%", "54%", "46%"]} trailing={28} /></div>}
+        {!loading && visible.length === 0 && <p className="mt-3 text-sm muted">No matching classes.</p>}
+        {!loading && error && <button className={button + " mt-3"} onClick={() => { setError(""); setLoading(true); setRefresh((value) => value + 1); }}>Reload classes</button>}
       </div>
+
+      <SideDrawer isOpen={drawerOpen && Boolean(subject)} onClose={closeDrawer}>
+            {subject && (() => {
+              const roster = selectedDetails?.roster;
+              const present = summaries[subject.id]?.present;
+              const faces = Object.fromEntries(students.map((student) => [student.id, student]));
+              const initials = subject.name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+              return (
+                <>
+                  <div className="class-profile-header">
+                    <div className="class-profile">
+                      <span className="class-monogram large" data-archived={subject.deleted ? "" : undefined} aria-hidden="true">{initials || "?"}</span>
+                      <div>
+                        <Heading slot="title" className="break-words">{subject.name}</Heading>
+                        <span className="state-pill" data-state={subject.deleted ? "archived" : "active"}>{subject.deleted ? "Archived" : "Active"}</span>
+                      </div>
+                    </div>
+                    <div className="table-actions">
+                      {!subject.deleted && <IconAction label="Rename class" icon={HiPencil} isDisabled={busy} onPress={() => openForm(subject)} />}
+                      <IconAction label={subject.deleted ? "Restore class" : "Archive class"} icon={subject.deleted ? HiReply : HiArchive} isDisabled={busy} onPress={() => setArchived(!subject.deleted)} />
+                      <IconLink label="View class attendance" icon={HiCalendar} to={"/attendance?class=" + subject.id} />
+                      <IconAction label="Close class details" icon={HiX} onPress={closeDrawer} />
+                    </div>
+                  </div>
+                  {form === "rename" && nameForm}
+
+                  <div className="class-facts">
+                    <dl>
+                      <div><dt>Enrolled</dt><dd>{roster ? roster.length : <Skeleton width={24} height={16} />}</dd></div>
+                      <div><dt>Here today</dt><dd>{present ?? "–"}{roster ? " of " + roster.length : ""}</dd></div>
+                      <div>
+                        <dt>Face model <InfoTip label="About the face model">How many enrolled students the camera can recognize. Rebuild after adding students or photos.</InfoTip></dt>
+                        <dd>{!selectedDetails ? <Skeleton width={24} height={16} /> : selectedDetails.count ?? "–"}</dd>
+                      </div>
+                    </dl>
+                    {!subject.deleted && <IconAction label="Rebuild face model" icon={HiRefresh} onPress={rebuild} isDisabled={busy || !roster?.length} />}
+                  </div>
+                  {progress && <p role="status" className="schedule-note">{progress}</p>}
+
+                  <ClassSchedule key={subject.id} subject={subject} />
+
+                  <section className="drawer-card" aria-label="Roster">
+                    <div className="drawer-card-head">
+                      <h3 className="drawer-card-title">Roster {roster && <span className="count-badge">{roster.length}</span>}</h3>
+                      <IconLink label="Manage students" icon={HiUserGroup} to="/students" />
+                    </div>
+                    {!selectedDetails && <SkeletonList label="Loading roster" rows={5} height={14} gap={22} widths={["58%", "44%", "52%", "40%", "48%"]} />}
+                    {selectedDetails && !roster && <p className="message error">Could not load the roster.</p>}
+                    {roster?.length === 0 && <p className="schedule-note">No students enrolled yet.</p>}
+                    <ul className="roster-list">
+                      {rosterPages.rows.map((student) => (
+                        <li key={student.id} className="roster-item">
+                          <StudentAvatar student={faces[student.id] || student} />
+                          <span className="roster-name">{student.name}</span>
+                          <span className="id-tag" data-missing={student.student_code ? undefined : ""}>{student.student_code || "No ID"}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    <Pagination controls={rosterPages} label="roster" />
+                  </section>
+                </>
+              );
+            })()}
+      </SideDrawer>
     </section>
   );
 }

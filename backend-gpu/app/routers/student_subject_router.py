@@ -50,7 +50,7 @@ def get_students_in_subject(subject_id: int):
     while True:
         page = (
             supabase.table("student_subject")
-            .select("student:students!inner(id,name)")
+            .select("student:students!inner(id,name,student_code)")
             .eq("subject_id", subject_id)
             .eq("student.deleted", False)
             .order("student_id")

@@ -10,7 +10,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 
 # Use attendance API for auto-marking
-from app.routers.attendance_router import mark_attendance_api, AttendanceItem
+import time
+
+from app.routers.attendance_router import mark_attendance_api, record_check_out, AttendanceItem
+
+# While a recognized student stays in view, move their check-out forward at most this often.
+CHECK_OUT_EVERY_SECONDS = 60
 
 db_cache = {}
 
@@ -72,6 +77,7 @@ def get_video_stream(subject_id: int, subject_name: str, ip: str = None):
     face_db = get_cached_face_db(subject_id)
 
     tracked_faces = {}
+    last_check_out = {}  # student_id -> monotonic time of the last check-out update
     next_track_id = 0
     frame_count = 0
 
@@ -139,6 +145,9 @@ def get_video_stream(subject_id: int, subject_name: str, ip: str = None):
                 data["name"] = student_name
                 data["score"] = score
                 data["future"] = None
+                if student_id and score > 0.6:
+                    data["student_id"] = student_id
+                    last_check_out.setdefault(student_id, time.monotonic())
 
                 # MARK ATTENDANCE VIA ROUTER
                 if student_id and score > 0.6:
@@ -148,6 +157,14 @@ def get_video_stream(subject_id: int, subject_name: str, ip: str = None):
                         subject_name=subject_name
                     )
                     mark_attendance_api(item)
+
+        # KEEP CHECK-OUT CURRENT for recognized students still in view (the last sighting is the check-out).
+        now = time.monotonic()
+        for data in tracked_faces.values():
+            student_id = data.get("student_id")
+            if student_id and data["last_seen"] == frame_count and now - last_check_out.get(student_id, 0) >= CHECK_OUT_EVERY_SECONDS:
+                last_check_out[student_id] = now
+                executor.submit(record_check_out, student_id, subject_id)
 
         # REMOVE LOST TRACKS
         tracked_faces = {tid: d for tid, d in tracked_faces.items() if frame_count - d["last_seen"] <= MAX_MISSING}

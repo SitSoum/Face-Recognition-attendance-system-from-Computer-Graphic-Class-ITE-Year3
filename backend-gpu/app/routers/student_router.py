@@ -1,7 +1,8 @@
 # app/routers/student_router.py
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
-from pydantic import BaseModel
+from postgrest.exceptions import APIError
+from pydantic import BaseModel, Field, field_validator
 from app.services.supabase_client import supabase
 from app.utils import process_face_db, progress_store, update_progress
 from app.services.subjects import get_subject_by_id
@@ -16,7 +17,26 @@ router = APIRouter(prefix="/students", tags=["students"])
 
 class StudentItem(BaseModel):
     name: str
+    # The school's own student ID; blank means none.
+    student_code: str | None = Field(default=None, max_length=40)
     subject_ids: list[int] = []
+
+    @field_validator("student_code")
+    @classmethod
+    def clean_code(cls, value):
+        """Trim the school ID and store a blank one as none."""
+        value = (value or "").strip()
+        return value or None
+
+
+def save_student_row(write, code):
+    """Run an insert or update, turning a duplicate school ID into a clear 409."""
+    try:
+        return write()
+    except APIError as error:
+        if error.code == "23505":
+            raise HTTPException(409, f"Another student already has the ID {code}.") from None
+        raise
 
 
 # GET all students (not deleted)
@@ -28,6 +48,7 @@ def get_students():
             """
             id,
             name,
+            student_code,
             student_images(*),
             student_subject(
                 subjects(id, name, deleted)
@@ -44,6 +65,7 @@ def get_students():
             {
                 "id": s["id"],
                 "name": s["name"],
+                "student_code": s.get("student_code"),
                 "subjects": [
                     ss["subjects"]
                     for ss in s.get("student_subject", [])
@@ -63,10 +85,11 @@ def get_students():
 # ADD student
 @router.post("")
 def add_student(item: StudentItem):
-    res = (
-        supabase.table("students")
-        .insert({"name": item.name, "deleted": False})
-        .execute()
+    res = save_student_row(
+        lambda: supabase.table("students")
+        .insert({"name": item.name, "student_code": item.student_code, "deleted": False})
+        .execute(),
+        item.student_code,
     )
 
     student = res.data[0]
@@ -83,6 +106,12 @@ def add_student(item: StudentItem):
 @router.put("/{student_id}")
 def update_student(student_id: int, item: StudentItem):
     """Update a student and change active class links while preserving archived links."""
+    # Save the name and school ID first, so a duplicate ID stops the update before class links change.
+    save_student_row(
+        lambda: supabase.table("students").update({"name": item.name, "student_code": item.student_code})
+        .eq("id", student_id).execute(),
+        item.student_code,
+    )
     existing = (
         supabase.table("student_subject")
         .select("subject_id, subjects(deleted)")
@@ -112,7 +141,6 @@ def update_student(student_id: int, item: StudentItem):
         supabase.table("student_subject").delete().eq("student_id", student_id).in_(
             "subject_id", sorted(removed_ids)
         ).execute()
-    supabase.table("students").update({"name": item.name}).eq("id", student_id).execute()
     return {"updated": True}
 
 

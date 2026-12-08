@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { Heading } from "react-aria-components";
 import { HiCheck, HiPhotograph, HiTrash, HiX } from "react-icons/hi";
+import Chip from "../Chip";
 import IconAction from "../IconAction";
+import InfoTip from "../InfoTip";
 import { ChoicePicker } from "../Pickers";
+import TextField from "../TextField";
 import { apiJSON, apiRequest } from "../../lib/api";
 import { confirmAction, showFailure, showSuccess } from "../../lib/alerts";
 import { supabase } from "../../lib/supabase";
@@ -9,9 +13,10 @@ import { supabase } from "../../lib/supabase";
 const MAX_PHOTOS = 10;
 const bucket = supabase.storage.from("student_images");
 
-/** Render the student editor and coordinate its confirmed photo operations. */
-export function StudentForm({ subjects, editingStudent, resetForm, fetchStudents }) {
+/** Render the student editor (inside the side drawer) and coordinate its confirmed photo operations. */
+export function StudentForm({ subjects, editingStudent, resetForm, fetchStudents, onBusyChange }) {
   const [name, setName] = useState(editingStudent?.name || "");
+  const [code, setCode] = useState(editingStudent?.student_code || "");
   const [selected, setSelected] = useState(() =>
     editingStudent?.subjects?.filter((item) => !item.deleted).map((item) => item.id) || []
   );
@@ -22,6 +27,9 @@ export function StudentForm({ subjects, editingStudent, resetForm, fetchStudents
   const [removals, setRemovals] = useState([]);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
+
+  // The drawer stays open while a save is running, so an upload is never cut off by Esc or a click outside.
+  useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
 
   /** Add selected image files as previews with stable identifiers for retries. */
   async function addPhotos(event) {
@@ -91,7 +99,7 @@ export function StudentForm({ subjects, editingStudent, resetForm, fetchStudents
       const saved = await apiJSON(studentId ? "/students/" + studentId : "/students", {
         method: studentId ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim(), subject_ids: selected }),
+        body: JSON.stringify({ name: name.trim(), student_code: code.trim() || null, subject_ids: selected }),
       });
       const id = studentId ?? saved.id;
       setStudentId(id);
@@ -123,7 +131,7 @@ export function StudentForm({ subjects, editingStudent, resetForm, fetchStudents
 
       await fetchStudents();
       if (errors.length) {
-        await showFailure("Student saved. Some photo changes failed.", errors.join(" "));
+        await showFailure("Some photo changes failed", "The student was saved. " + errors.join(" "));
         return;
       }
       await showSuccess("Student saved");
@@ -137,31 +145,33 @@ export function StudentForm({ subjects, editingStudent, resetForm, fetchStudents
   }
 
   return (
-    <form className="card mb-6" onSubmit={saveStudent}>
-      <div className="page-heading mb-4">
-        <h2>{editingStudent ? "Edit student" : "Add student"}</h2>
+    <form className="student-form" onSubmit={saveStudent}>
+      <div className="class-profile-header">
+        <Heading slot="title">{editingStudent ? "Edit student" : "Add student"}</Heading>
         <div className="table-actions">
           <IconAction label="Save student and photos" icon={HiCheck} variant="primary" type="submit" isDisabled={busy} />
           <IconAction label="Cancel student edit" icon={HiX} onPress={resetForm} isDisabled={busy} />
         </div>
       </div>
-      <div className="filters">
-        <label>Student name<input required value={name} disabled={busy} onChange={(event) => setName(event.target.value)} /></label>
+      <div className="student-form-fields">
+        <TextField label="Student name" required value={name} disabled={busy} onChange={(event) => setName(event.target.value)} />
+        <div className="with-tip">
+          <TextField label="Student ID" maxLength={40} value={code} disabled={busy} onChange={(event) => setCode(event.target.value)} />
+          <InfoTip label="About the student ID">The school's own ID, such as e20210123. It must be unique and appears in the lists and the Excel export. Leave it blank if the student has none yet.</InfoTip>
+        </div>
         <ChoicePicker label="Add class" value="" disabled={busy} placeholder="Select class"
           onChange={(id) => { if (id) setSelected((current) => [...current, Number(id)]); }}
           options={subjects.filter((item) => !selected.includes(item.id)).map((item) => ({ id: String(item.id), label: item.name }))} />
-        <div className="table-actions">
+      </div>
+      {selected.length > 0 && (
+        <div className="chip-list" aria-label="Selected classes">
           {selected.map((id) => {
             const label = subjects.find((item) => item.id === id)?.name || String(id);
-            return (
-              <div className="status-pill inline-flex items-center gap-2" key={id}>
-                {label}
-                <IconAction label={"Remove class " + label} icon={HiX} isDisabled={busy} onPress={() => setSelected((ids) => ids.filter((value) => value !== id))} />
-              </div>
-            );
+            return <Chip key={id} removeLabel={"Remove class " + label} isDisabled={busy}
+              onRemove={() => setSelected((ids) => ids.filter((value) => value !== id))}>{label}</Chip>;
           })}
         </div>
-      </div>
+      )}
 
       <div className="photo-toolbar">
         <label className="control photo-picker">
@@ -170,7 +180,7 @@ export function StudentForm({ subjects, editingStudent, resetForm, fetchStudents
         </label>
         <span className="muted">{photos.length} of {MAX_PHOTOS}</span>
       </div>
-      <p role="status" className="muted mt-2">{progress}</p>
+      <p role="status" className="muted mt-2 text-sm">{progress}</p>
       <div className="photo-grid">
         {photos.map((photo) => <PhotoTile key={photo.key} photo={photo} busy={busy} onRemove={removePhoto} />)}
       </div>

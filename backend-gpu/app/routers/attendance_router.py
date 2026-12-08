@@ -6,9 +6,62 @@ from datetime import date, datetime, timezone
 from app.routers.subject_router import get_subject
 from app.routers.student_subject_router import get_students_in_subject
 from app.services.attendance_export import build_attendance_workbook
-from app.services.class_schedule import load_schedule, session_date, session_times
+from app.services.class_schedule import DEFAULT_ZONE, describe_attendance, load_schedule, session_date, session_times
 
 router = APIRouter(prefix="/attendance", tags=["attendance"])
+
+RECORD_COLUMNS = "id,student_id,students(name,student_code),date,timestamp,check_out,status"
+
+
+def parse_instant(value):
+    """Read a stored timestamp as an aware UTC datetime, or None."""
+    if not value:
+        return None
+    moment = datetime.fromisoformat(value)
+    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment.astimezone(timezone.utc)
+
+
+def format_record(row, schedule, now):
+    """Shape one attendance row for the app and the export, with its late and early-leave figures."""
+    student = row.get("students") or {}
+    check_in, check_out = parse_instant(row.get("timestamp")), parse_instant(row.get("check_out"))
+    return {
+        "id": row["id"],
+        "student_id": row["student_id"],
+        "student_code": student.get("student_code"),
+        "student_name": student.get("name"),
+        "date": row["date"],
+        "timestamp": row["timestamp"],
+        "check_out": row.get("check_out"),
+        "status": row.get("status") or "Present",
+        **describe_attendance(schedule, date.fromisoformat(row["date"]), check_in, check_out, now),
+    }
+
+
+def record_check_out(student_id: int, subject_id: int, seen_at: datetime | None = None):
+    """Move today's check-out to this sighting when it falls inside class hours and is later than the last one."""
+    seen_at = seen_at or datetime.now(timezone.utc)
+    schedule = load_schedule(subject_id)
+    on = session_date(schedule, seen_at) if schedule else seen_at.date()
+    if schedule:
+        try:
+            _, _, end = session_times(schedule, on)
+        except (ValueError, OverflowError):
+            return {"status": "invalid class hours for this date"}
+        if seen_at >= end:
+            return {"status": "outside class hours"}
+    rows = (
+        supabase.table("attendance").select("id,timestamp,check_out")
+        .eq("student_id", student_id).eq("subject_id", subject_id).eq("date", on.isoformat())
+        .limit(1).execute().data
+    )
+    if not rows:
+        return {"status": "not checked in"}
+    latest = parse_instant(rows[0].get("check_out")) or parse_instant(rows[0].get("timestamp"))
+    if latest and seen_at <= latest:
+        return {"status": "unchanged"}
+    supabase.table("attendance").update({"check_out": seen_at.isoformat()}).eq("id", rows[0]["id"]).execute()
+    return {"status": "checked out", "check_out": seen_at.isoformat()}
 
 
 class AttendanceItem(BaseModel):
@@ -51,7 +104,8 @@ def mark_attendance_api(item: AttendanceItem):
     )
 
     if existing.data:
-        return {"status": "already marked"}
+        # A later sighting of someone already checked in moves their check-out forward.
+        return {"status": "already marked", "check_out": record_check_out(item.student_id, item.subject_id, ts)}
 
     subject = get_subject(item.subject_id)
     if subject["deleted"]:
@@ -108,7 +162,7 @@ def get_attendance(subject_id: int, start_date: date, end_date: date):
     while True:
         page = (
             supabase.table("attendance")
-            .select("id,student_id,students(name),date,timestamp,status")
+            .select(RECORD_COLUMNS)
             .eq("subject_id", subject_id)
             .gte("date", start_date.isoformat())
             .lte("date", end_date.isoformat())
@@ -123,18 +177,9 @@ def get_attendance(subject_id: int, start_date: date, end_date: date):
         if len(page) < page_size:
             break
 
-    return [
-        {
-            "id": row["id"],
-            "student_id": row["student_id"],
-            "student_name": (row.get("students") or {}).get("name"),
-            "date": row["date"],
-            "timestamp": row["timestamp"],
-            "time": row["timestamp"][11:19] if row["timestamp"] else None,
-            "status": row.get("status"),
-        }
-        for row in records
-    ]
+    schedule = load_schedule(subject_id)
+    now = datetime.now(timezone.utc)
+    return [format_record(row, schedule, now) for row in records]
 
 
 @router.get("/export")
@@ -143,7 +188,9 @@ def export_attendance(subject_id: int, start_date: date, end_date: date):
     subject = get_subject(subject_id)
     records = get_attendance(subject_id, start_date, end_date)
     roster = get_students_in_subject(subject_id)["students"]
-    workbook = build_attendance_workbook(subject["name"], start_date, end_date, roster, records)
+    schedule = load_schedule(subject_id)
+    time_zone = schedule.time_zone if schedule else DEFAULT_ZONE
+    workbook = build_attendance_workbook(subject["name"], start_date, end_date, roster, records, time_zone, schedule)
     filename = f"Attendance_{subject_id}_{start_date}_to_{end_date}.xlsx"
     return Response(
         workbook,
@@ -160,40 +207,16 @@ def get_today_attendance(subject_id: int):
     schedule = load_schedule(subject_id)
     today = (session_date(schedule, now) if schedule else now.date()).isoformat()
 
-    res = (
+    rows = (
         supabase.table("attendance")
-        .select(
-            """
-    id,
-    student_id,
-    students(name),
-    date,
-    timestamp,
-    status
-"""
-        )
+        .select(RECORD_COLUMNS)
         .eq("subject_id", subject_id)
         .eq("date", today)
         .order("timestamp", desc=True)
         .execute()
+        .data
     )
-
-    formatted = []
-    for row in res.data:
-        formatted.append(
-            {
-                "id": row["id"],  # IMPORTANT for delete
-                "student_id": row["student_id"],
-                "student_name": (
-                    row["students"]["name"] if row.get("students") else None
-                ),
-                "timestamp": row["timestamp"],
-                "time": row["timestamp"][11:19] if row["timestamp"] else None,
-                "status": row.get("status", "Present"),
-            }
-        )
-
-    return formatted
+    return [format_record(row, schedule, now) for row in rows]
 
 
 @router.delete("/{attendance_id}")

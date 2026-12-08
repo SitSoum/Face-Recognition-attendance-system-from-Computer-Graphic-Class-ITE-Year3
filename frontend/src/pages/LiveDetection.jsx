@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { HiPlay, HiStop } from "react-icons/hi";
 import IconAction from "../components/IconAction";
 import { ChoicePicker } from "../components/Pickers";
+import { FieldSkeleton } from "../components/Skeleton";
+import TextField from "../components/TextField";
 import { showFailure } from "../lib/alerts";
 import TodayAttendance from "../components/LiveDetectionComponents/TodayAttendance";
 import { API_URL, apiJSON } from "../lib/api";
@@ -11,6 +13,7 @@ export default function LiveDetection() {
   const [source, setSource] = useState("webcam");
   const [ip, setIP] = useState("");
   const [classes, setClasses] = useState([]);
+  const [loadingClasses, setLoadingClasses] = useState(true);
   const [classId, setClassId] = useState("");
   const [stream, setStream] = useState(null);
   const [status, setStatus] = useState("Camera off");
@@ -23,6 +26,8 @@ export default function LiveDetection() {
       setClassId(String(rows[0]?.id ?? ""));
     }).catch((failure) => {
       if (!controller.signal.aborted) setError(failure.message);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoadingClasses(false);
     });
     return () => controller.abort();
   }, []);
@@ -46,26 +51,28 @@ export default function LiveDetection() {
     <section className="app-page">
       <header className="page-heading">
         <h1>Live detection</h1>
-        <span className="status-pill" role="status">{status}</span>
+        <span className="camera-status" role="status">{status}</span>
       </header>
       {error && <p role="alert" className="message error">{error}</p>}
       <form className="filters" onSubmit={(event) => { event.preventDefault(); start(); }}>
-        <ChoicePicker label="Class" value={classId} disabled={Boolean(stream)} placeholder="No active classes"
-          onChange={(id) => setClassId(String(id || ""))}
-          options={classes.map((item) => ({ id: String(item.id), label: item.name }))} />
+        {loadingClasses ? <FieldSkeleton label="Classes" /> : (
+          <ChoicePicker label="Class" value={classId} disabled={Boolean(stream)} placeholder="No active classes"
+            onChange={(id) => setClassId(String(id || ""))}
+            options={classes.map((item) => ({ id: String(item.id), label: item.name }))} />
+        )}
         <ChoicePicker label="Camera" value={source} disabled={Boolean(stream)} onChange={setSource}
           options={[{ id: "webcam", label: "Webcam" }, { id: "ip", label: "IP camera" }]} />
-        {source === "ip" && <label>IP address<input value={ip} disabled={Boolean(stream)} onChange={(event) => setIP(event.target.value)} required /></label>}
+        {source === "ip" && <TextField label="IP address" value={ip} disabled={Boolean(stream)} onChange={(event) => setIP(event.target.value)} required />}
         {stream
           ? <IconAction label="Stop camera" icon={HiStop} onPress={stop} />
           : <IconAction label="Start camera" icon={HiPlay} variant="primary" type="submit" isDisabled={!classId || (source === "ip" && !ip.trim())} />}
       </form>
-      <div className="camera-feed">
+      <div className="camera-feed" data-live={status === "Connected"}>
         {stream && status !== "Connection failed"
           ? <img src={stream} alt="Live camera feed" onLoad={() => setStatus("Connected")} onError={() => { setStatus("Connection failed"); showFailure("Camera connection failed", "Check the camera and Python service."); }} />
           : <p>{status}</p>}
       </div>
-      <TodayAttendance key={classId} subjectId={classId} />
+      <TodayAttendance key={classId} subjectId={classId} waiting={loadingClasses} />
     </section>
   );
 }
