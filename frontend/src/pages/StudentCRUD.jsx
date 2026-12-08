@@ -1,258 +1,89 @@
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
+import { HiPlus, HiX } from "react-icons/hi";
+import IconAction from "../components/IconAction";
+import { ChoicePicker } from "../components/Pickers";
+import { Pagination } from "../components/Pagination";
 import { StudentForm } from "../components/studentCRUD/StudentForm";
 import { StudentTable } from "../components/studentCRUD/StudentTable";
-import { DeleteConfirmModal } from "../components/studentCRUD/DeleteConfirmModal";
+import { confirmAction, showFailure, showSuccess } from "../lib/alerts";
+import { apiJSON, apiRequest } from "../lib/api";
+import { usePagination } from "../lib/pagination";
 
-const API_URL = "http://localhost:8000";
-
+/** Display the paginated student directory, class filters and student editor. */
 export default function StudentCRUD() {
   const [students, setStudents] = useState([]);
   const [subjects, setSubjects] = useState([]);
-  const [loadingStudents, setLoadingStudents] = useState(true);
-  const [loadingSubjects, setLoadingSubjects] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [editingStudent, setEditingStudent] = useState(null);
-  const [selectedSubjects, setSelectedSubjects] = useState([]);
-  const [images, setImages] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [editor, setEditor] = useState(null);
+  const [filters, setFilters] = useState([]);
+  const [query, setQuery] = useState("");
   const [error, setError] = useState("");
-  const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 10;
-  const [deleteId, setDeleteId] = useState(null);
-  const [loadingImport, setLoadingImport] = useState(false);
-  const [importProgress, setImportProgress] = useState({
-    current: 0,
-    total: 0,
-  });
-  const [loadingFaceDb, setLoadingFaceDb] = useState(false);
-  const [featureCount, setFeatureCount] = useState(0);
 
-  // --- FETCH DATA ---
   useEffect(() => {
-    const fetchSubjects = async () => {
-      setLoadingSubjects(true);
-      try {
-        const res = await fetch(`${API_URL}/subjects`);
-        const data = await res.json();
-        setSubjects(data);
-        if (data.length && !selectedSubjects.length) {
-          setSelectedSubjects([data[0].name]); // default first subject
-        }
-      } catch (e) {
-        console.error(e);
-      } finally {
-        setLoadingSubjects(false);
-      }
-    };
-    fetchSubjects();
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    Promise.all([apiJSON("/students", options), apiJSON("/subjects", options)])
+      .then(([studentRows, subjectRows]) => {
+        setStudents(studentRows);
+        setSubjects(subjectRows);
+      })
+      .catch((failure) => { if (!controller.signal.aborted) setError(failure.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
   }, []);
 
-  useEffect(() => {
-    if (!selectedSubjects.length) return;
+  /** Replace the directory with its current server records after an edit. */
+  async function refreshStudents() {
+    setStudents(await apiJSON("/students"));
+  }
 
-    const fetchFeatureCount = async () => {
-      try {
-        const subjectIds = subjects
-          .filter((s) => selectedSubjects.includes(s.name))
-          .map((s) => s.id);
-        if (!subjectIds.length) return;
-
-        const res = await fetch(
-          `${API_URL}/students/feature-db-count/${subjectIds[0]}`,
-        );
-        const data = await res.json();
-        setFeatureCount(data.student_num);
-      } catch (err) {
-        console.error(err);
-      }
-    };
-
-    fetchFeatureCount();
-  }, [selectedSubjects, subjects]);
-
-  const fetchStudents = async () => {
-    setLoadingStudents(true);
+  /** Confirm archiving the chosen student and report the result of the request. */
+  async function archiveStudent(student) {
+    if (!await confirmAction("Archive this student?", student.name, "Archive student")) return;
     try {
-      const res = await fetch(`${API_URL}/students`);
-      const data = await res.json();
-      setStudents(data);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoadingStudents(false);
+      await apiRequest("/students/" + student.id, { method: "DELETE" });
+      await refreshStudents();
+      await showSuccess("Student archived");
+    } catch (failure) {
+      await showFailure("Could not archive student", failure);
     }
-  };
+  }
 
-  useEffect(() => {
-    fetchStudents();
-  }, []);
-
-  // --- HANDLERS ---
-  const openEditForm = (student) => {
-    setEditingStudent(student);
-    setSelectedSubjects(student.subjects?.map((s) => s.name) || []);
-    setImages(student.images || []);
-    setShowForm(true);
-  };
-
-  const resetForm = () => {
-    setEditingStudent(null);
-    setImages([]);
-    setError("");
-    setShowForm(false);
-  };
-
-  const handleDelete = async () => {
-    if (!deleteId) return;
-    await fetch(`${API_URL}/students/${deleteId}`, { method: "DELETE" });
-    setDeleteId(null);
-    fetchStudents();
-  };
-
-  // --- FILTER + PAGINATION ---
-  const filteredStudents =
-    selectedSubjects.length === 0
-      ? students // show all
-      : students.filter((s) =>
-          s.subjects?.some((subj) => selectedSubjects.includes(subj.name)),
-        );
-
-  const totalPages = Math.ceil(filteredStudents.length / itemsPerPage);
-  const paginatedStudents = filteredStudents.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
+  const matching = students.filter((item) =>
+    item.name.toLowerCase().includes(query.trim().toLowerCase()) &&
+    (!filters.length || item.subjects?.some((subject) => filters.includes(subject.id)))
   );
+  const pages = usePagination(matching, JSON.stringify([filters, query]), 10);
 
-  // --- UI ---
   return (
-    <div className="p-6 bg-gray-100 h-screen text-black font-sans relative">
-      {(loadingImport || loadingFaceDb) && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white p-6 rounded-lg shadow-lg text-xl font-bold flex flex-col items-center gap-2">
-            {loadingImport && (
-              <span>
-                Importing images {importProgress.current}/{importProgress.total}
+    <section className="app-page">
+      <header className="page-heading">
+        <h1>Students</h1>
+        {!editor && <IconAction label="Add student" icon={HiPlus} variant="primary" onPress={() => setEditor({ student: null })} />}
+      </header>
+      {error && <p role="alert" className="message error">{error}</p>}
+      {editor && <StudentForm key={editor.student?.id || "new"} subjects={subjects} editingStudent={editor.student}
+        resetForm={() => setEditor(null)} fetchStudents={refreshStudents} />}
+      <div className="filters">
+        <label>Search students<input value={query} type="search" onChange={(event) => setQuery(event.target.value)} /></label>
+        <ChoicePicker label="Filter by class" value="" placeholder="Add filter"
+          options={subjects.filter((item) => !filters.includes(item.id)).map((item) => ({ id: String(item.id), label: item.name }))}
+          onChange={(id) => { if (id) setFilters((items) => [...items, Number(id)]); }} />
+        <div className="table-actions">
+          {filters.map((id) => {
+            const label = subjects.find((item) => item.id === id)?.name || String(id);
+            return (
+              <span className="status-pill inline-flex items-center gap-2" key={id}>
+                {label}
+                <IconAction label={"Remove " + label + " filter"} icon={HiX} onPress={() => setFilters((items) => items.filter((item) => item !== id))} />
               </span>
-            )}
-            {loadingFaceDb && <span>Updating face database...</span>}
-          </div>
-        </div>
-      )}
-
-      {/* HEADER */}
-      <div className="flex flex-col gap-4 mb-6">
-        <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-4">
-          <h1 className="text-2xl md:text-3xl font-black">STUDENT DATABASE</h1>
-
-          {/* SUBJECT SELECT */}
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-            <label className="text-black text-base md:text-lg font-semibold">
-              Select Subjects:
-            </label>
-            {loadingSubjects ? (
-              <div className="w-40 h-10 bg-gray-300 animate-pulse"></div>
-            ) : (
-              <div className="border-2 border-black p-2 max-h-40 overflow-y-auto bg-white shadow-[3px_3px_0px_black]">
-                {/* ALL OPTION */}
-                <label className="flex items-center gap-2 font-bold border-b pb-1 mb-1">
-                  <input
-                    type="checkbox"
-                    checked={selectedSubjects.length === 0}
-                    onChange={() => setSelectedSubjects([])}
-                  />
-                  ALL SUBJECTS
-                </label>
-
-                {/* SUBJECT LIST */}
-                {subjects.map((s) => (
-                  <label key={s.id} className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={selectedSubjects.includes(s.name)}
-                      onChange={(e) => {
-                        if (e.target.checked) {
-                          setSelectedSubjects([...selectedSubjects, s.name]);
-                        } else {
-                          setSelectedSubjects(
-                            selectedSubjects.filter((name) => name !== s.name),
-                          );
-                        }
-                      }}
-                    />
-                    {s.name}
-                  </label>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="text-sm text-gray-700">
-          Feature database has <span className="font-bold">{featureCount}</span>{" "}
-          students
+            );
+          })}
         </div>
       </div>
-
-      {/* STUDENT FORM */}
-      {showForm && (
-        <StudentForm
-          API_URL={API_URL}
-          subjects={subjects}
-          selectedSubjects={selectedSubjects}
-          setSelectedSubjects={setSelectedSubjects}
-          editingStudent={editingStudent}
-          images={images}
-          setImages={setImages}
-          error={error}
-          setError={setError}
-          resetForm={resetForm}
-          fetchStudents={fetchStudents}
-          setStudents={setStudents}
-        />
-      )}
-
-      {/* ADD / IMPORT BUTTONS */}
-      {!showForm && (
-        <div className="mb-6 flex gap-2">
-          <button
-            onClick={() => setShowForm(true)}
-            className="px-4 py-2 border-2 border-black font-bold bg-white shadow-[3px_3px_0px_black]"
-          >
-            + ADD STUDENT
-          </button>
-          {/* You can keep your folder import button here if needed */}
-        </div>
-      )}
-
-      {/* STUDENT TABLE */}
-      <StudentTable
-        students={paginatedStudents}
-        loading={loadingStudents}
-        openEditForm={openEditForm}
-        setDeleteId={setDeleteId}
-      />
-
-      {/* DELETE CONFIRM MODAL */}
-      {deleteId && (
-        <DeleteConfirmModal
-          handleDelete={handleDelete}
-          cancel={() => setDeleteId(null)}
-        />
-      )}
-
-      {/* PAGINATION */}
-      <div className="flex justify-center gap-2 mt-6">
-        {[...Array(totalPages)].map((_, i) => (
-          <button
-            key={i}
-            onClick={() => setCurrentPage(i + 1)}
-            className={`px-3 py-1 border-2 border-black font-bold ${
-              currentPage === i + 1 ? "bg-blue-500 text-white" : "bg-white"
-            }`}
-          >
-            {i + 1}
-          </button>
-        ))}
-      </div>
-    </div>
+      <StudentTable students={pages.rows} loading={loading}
+        openEditForm={(student) => setEditor({ student })} onDelete={archiveStudent} />
+      <Pagination controls={pages} label="student" />
+    </section>
   );
 }

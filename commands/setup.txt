@@ -1,0 +1,33 @@
+SETUP (PowerShell on Windows)
+
+Start in the project folder.
+
+Prerequisites
+  Python 3.12 and a compatible NVIDIA driver for the existing Python inference stack.
+  Node.js 22.12+ and npm for Vite.
+  Go 1.22+ for the Go HTTP entry point.
+  A Supabase project with the existing app schema and credentials.
+
+Initial installation
+  cd backend-gpu
+  python -m venv .venv
+  .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+  if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+  cd ..\frontend
+  npm.cmd ci
+  if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+  cd ..\backend-go
+  go version
+  go build ./...
+
+For an existing checkout, reuse backend-gpu\.venv. Run pip install -r
+requirements.txt and npm.cmd ci again after pulling these changes.
+
+Set SUPABASE_URL and SUPABASE_SERVICE_KEY in backend-gpu\.env.
+Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY in frontend\.env
+for the frontend image-storage features. Use the public key there. Keep the
+service key on the backend. VITE_API_URL defaults to http://localhost:8000.
+
+Go uses the standard net/http router and has no third-party dependencies.
+The Python process still provides database, Excel and GPU services. On first
+use the existing inference stack may need to download the ArcFace weights.

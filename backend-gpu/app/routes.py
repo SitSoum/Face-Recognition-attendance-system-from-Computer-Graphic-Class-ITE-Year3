@@ -1,5 +1,5 @@
 # app/routes.py
-from fastapi import APIRouter, UploadFile, File
+from fastapi import APIRouter, UploadFile, File, HTTPException
 from fastapi.responses import StreamingResponse
 from app.services.face_database import recognize_face_from_crop
 from app.services.live_recognition import get_video_stream, get_cached_face_db
@@ -17,21 +17,17 @@ def health():
 
 @router.post("/recognize/")
 async def recognize(class_id: int, file: UploadFile = File(...)):
+    """Decode an uploaded image and return its best match for an active class ID."""
+    if not get_subject_by_id(class_id):
+        raise HTTPException(404, "Active class not found.")
     contents = await file.read()
     np_arr = np.frombuffer(contents, np.uint8)
-    img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+    img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR) if contents else None
+    if img is None:
+        raise HTTPException(422, "Upload a valid image.")
 
     face_db = get_cached_face_db(class_id)
-
-    # person, score = recognize_face_from_crop(img, face_db)
-    # return {"person": person, "score": float(score)}
-
-    student_id, score = recognize_face_from_crop(img, face_db)
-
-    if student_id is not None:
-        student_name = face_db.get(student_id, {}).get("name", "Unknown")
-    else:
-        student_name = None
+    student_id, student_name, score = recognize_face_from_crop(img, face_db)
 
     return {
         "student_id": student_id,
@@ -42,7 +38,10 @@ async def recognize(class_id: int, file: UploadFile = File(...)):
 
 @router.get("/video_feed_webcam/{subject_id}")
 def video_feed_webcam(subject_id: int):
-    subject_info = get_subject_by_id(subject_id)  # implement this API to return name
+    """Stream webcam frames for the identified active class."""
+    subject_info = get_subject_by_id(subject_id)
+    if not subject_info:
+        raise HTTPException(404, "Active class not found.")
     subject_name = subject_info['name']
 
     return StreamingResponse(
@@ -52,7 +51,10 @@ def video_feed_webcam(subject_id: int):
     
 @router.get("/video_feed_ip/{ip}/{subject_id}")
 def video_feed_ip(ip: str, subject_id: int):
+    """Stream frames from the supplied camera address for an active class."""
     subject_info = get_subject_by_id(subject_id)
+    if not subject_info:
+        raise HTTPException(404, "Active class not found.")
     subject_name = subject_info['name']
 
     return StreamingResponse(

@@ -1,7 +1,12 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 from app.services.supabase_client import supabase
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+
+from app.routers.subject_router import get_subject
+from app.routers.student_subject_router import get_students_in_subject
+from app.services.attendance_export import build_attendance_workbook
+from app.services.class_schedule import load_schedule, session_date, session_times
 
 router = APIRouter(prefix="/attendance", tags=["attendance"])
 
@@ -18,15 +23,23 @@ class AttendanceItem(BaseModel):
 # ----------------------------
 @router.post("")
 def mark_attendance_api(item: AttendanceItem):
-    from datetime import datetime, timezone
 
+    """Record a class check-in once per saved attendance date."""
     ts = item.timestamp or datetime.now(timezone.utc)
+    ts = ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts.astimezone(timezone.utc)
+    schedule = load_schedule(item.subject_id)
+    date_only = session_date(schedule, ts) if schedule else ts.date()
+    status = "Present"
+    if schedule:
+        try:
+            start, cutoff, end = session_times(schedule, date_only)
+        except (ValueError, OverflowError):
+            return {"status": "invalid class hours for this date"}
+        if not start <= ts < end:
+            return {"status": "outside class hours"}
+        if ts > cutoff:
+            status = "Late"
 
-    # Extract date + time
-    date_only = ts.date()
-
-    # start_day = ts.replace(hour=0, minute=0, second=0, microsecond=0)
-    # end_day = ts.replace(hour=23, minute=59, second=59, microsecond=999999)
 
     existing = (
         supabase.table("attendance")
@@ -40,16 +53,20 @@ def mark_attendance_api(item: AttendanceItem):
     if existing.data:
         return {"status": "already marked"}
 
+    subject = get_subject(item.subject_id)
+    if subject["deleted"]:
+        return {"status": "class archived"}
+
     res = (
         supabase.table("attendance")
         .insert(
             {
                 "student_id": item.student_id,
                 "subject_id": item.subject_id,
-                "subject_name": item.subject_name,
+                "subject_name": subject["name"],
                 "timestamp": ts.isoformat(),  # full datetime
                 "date": date_only.isoformat(),  # only date
-                "status": "Present",
+                "status": status,
             }
         )
         .execute()
@@ -81,56 +98,67 @@ def get_attendance_by_subject(subject_id: int):
 
 
 @router.get("")
-def get_attendance(subject_id: int, start_date: str, end_date: str):
-    from datetime import datetime
+def get_attendance(subject_id: int, start_date: date, end_date: date):
+    """Return ordered attendance records for a class and inclusive saved dates."""
+    if start_date > end_date:
+        raise HTTPException(422, "Start date must be on or before end date.")
 
-    start = datetime.fromisoformat(start_date + "T00:00:00")
-    end = datetime.fromisoformat(end_date + "T23:59:59")
-
-    res = (
-        supabase.table("attendance")
-        .select(
-            """
-    id,
-    student_id,
-    students(name),
-    date,
-    timestamp,
-    status
-"""
+    records = []
+    page_size = 500
+    while True:
+        page = (
+            supabase.table("attendance")
+            .select("id,student_id,students(name),date,timestamp,status")
+            .eq("subject_id", subject_id)
+            .gte("date", start_date.isoformat())
+            .lte("date", end_date.isoformat())
+            .order("date")
+            .order("timestamp", nullsfirst=True)
+            .order("id")
+            .range(len(records), len(records) + page_size - 1)
+            .execute()
+            .data
         )
-        .eq("subject_id", subject_id)
-        .gte("timestamp", start.isoformat())
-        .lte("timestamp", end.isoformat())
-        .order("timestamp", desc=False)
-        .execute()
+        records.extend(page)
+        if len(page) < page_size:
+            break
+
+    return [
+        {
+            "id": row["id"],
+            "student_id": row["student_id"],
+            "student_name": (row.get("students") or {}).get("name"),
+            "date": row["date"],
+            "timestamp": row["timestamp"],
+            "time": row["timestamp"][11:19] if row["timestamp"] else None,
+            "status": row.get("status"),
+        }
+        for row in records
+    ]
+
+
+@router.get("/export")
+def export_attendance(subject_id: int, start_date: date, end_date: date):
+    """Download the class register and log for the inclusive saved-date range."""
+    subject = get_subject(subject_id)
+    records = get_attendance(subject_id, start_date, end_date)
+    roster = get_students_in_subject(subject_id)["students"]
+    workbook = build_attendance_workbook(subject["name"], start_date, end_date, roster, records)
+    filename = f"Attendance_{subject_id}_{start_date}_to_{end_date}.xlsx"
+    return Response(
+        workbook,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
-    formatted = []
-    for row in res.data:
-        ts = row["timestamp"]
-
-        formatted.append(
-            {
-                "student_id": row["student_id"],
-                "student_name": (
-                    row["students"]["name"] if row.get("students") else None
-                ),
-                "date": row["date"],  # already clean
-                "timestamp": row["timestamp"],
-                "time": row["timestamp"][11:19] if row["timestamp"] else None,
-                "status": row.get("status", "Present"),
-            }
-        )
-
-    return formatted
 
 
 @router.get("/today")
 def get_today_attendance(subject_id: int):
-    from datetime import datetime
 
-    today = datetime.now(timezone.utc).date().isoformat()
+    now = datetime.now(timezone.utc)
+    schedule = load_schedule(subject_id)
+    today = (session_date(schedule, now) if schedule else now.date()).isoformat()
 
     res = (
         supabase.table("attendance")
@@ -177,9 +205,10 @@ def delete_attendance(attendance_id: int):
 
 @router.post("/reset")
 def reset_student_today(student_id: int, subject_id: int):
-    from datetime import datetime, timezone
 
-    today = datetime.now(timezone.utc).date().isoformat()
+    now = datetime.now(timezone.utc)
+    schedule = load_schedule(subject_id)
+    today = (session_date(schedule, now) if schedule else now.date()).isoformat()
 
     res = (
         supabase.table("attendance")

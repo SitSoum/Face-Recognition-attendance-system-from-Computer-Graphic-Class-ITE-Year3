@@ -1,301 +1,201 @@
-import { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+import { HiCheck, HiPhotograph, HiTrash, HiX } from "react-icons/hi";
+import IconAction from "../IconAction";
+import { ChoicePicker } from "../Pickers";
+import { apiJSON, apiRequest } from "../../lib/api";
+import { confirmAction, showFailure, showSuccess } from "../../lib/alerts";
 import { supabase } from "../../lib/supabase";
 
-export function StudentForm({
-  API_URL,
-  subjects,
-  selectedSubjects,
-  setSelectedSubjects,
-  editingStudent,
-  images,
-  setImages,
-  error,
-  setError,
-  resetForm,
-  fetchStudents,
-  setStudents,
-}) {
+const MAX_PHOTOS = 10;
+const bucket = supabase.storage.from("student_images");
+
+/** Render the student editor and coordinate its confirmed photo operations. */
+export function StudentForm({ subjects, editingStudent, resetForm, fetchStudents }) {
   const [name, setName] = useState(editingStudent?.name || "");
-  const [loading, setLoading] = useState(false);
-  const [deletedImages, setDeletedImages] = useState([]);
+  const [selected, setSelected] = useState(() =>
+    editingStudent?.subjects?.filter((item) => !item.deleted).map((item) => item.id) || []
+  );
+  const [studentId, setStudentId] = useState(editingStudent?.id);
+  const [photos, setPhotos] = useState(() =>
+    (editingStudent?.images || []).map((record) => ({ key: "saved-" + record.id, record, status: "saved" }))
+  );
+  const [removals, setRemovals] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState("");
 
-  useEffect(() => {
-    setName(editingStudent?.name || "");
-    setImages(editingStudent?.images || []);
-    setSelectedSubjects(editingStudent?.subjects?.map((s) => s.name) || []);
-  }, [editingStudent, setImages, setSelectedSubjects]);
-
-  const handleImageUpload = (e) => {
-    const files = Array.from(e.target.files);
-    if (files.length + images.length > 10) {
-      setError("MAX 10 FILES");
+  /** Add selected image files as previews with stable identifiers for retries. */
+  async function addPhotos(event) {
+    const input = event.target;
+    const files = Array.from(input.files);
+    input.value = "";
+    if (!files.length) return;
+    if (files.length + photos.length > MAX_PHOTOS || files.some((file) => !file.type.startsWith("image/"))) {
+      await showFailure("Photos could not be added", "Select image files and keep at most " + MAX_PHOTOS + " photos.");
       return;
     }
-    setError("");
-    setImages([...images, ...files]);
-  };
+    const entries = files.map((file) => ({
+      file,
+      key: Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) => part.toString(16)).join("-"),
+      status: "queued",
+    }));
+    setPhotos((current) => [...current, ...entries]);
+  }
 
-  const handleSave = async () => {
-    if (!name || !selectedSubjects.length) {
-      setError("Student must have a name and at least one subject.");
-      return;
-    }
+  /** Update the selected thumbnail while preserving its file and stable storage path. */
+  function updatePhoto(key, change) {
+    setPhotos((current) => current.map((photo) => photo.key === key ? { ...photo, ...change } : photo));
+  }
 
-    setLoading(true);
+  /** Stage a confirmed photo removal for the next save. */
+  async function removePhoto(photo) {
+    if (!await confirmAction("Remove this photo?", "Save the student to apply photo changes.", "Remove photo")) return;
+    if (photo.record) setRemovals((current) => [...current, photo.record]);
+    setPhotos((current) => current.filter((item) => item.key !== photo.key));
+  }
 
+  /** Store one photo and record its URL, keeping upload state so a retry can resume. */
+  async function uploadPhoto(id, photo) {
+    const extension = photo.file.name.match(/\.[a-zA-Z0-9]{1,6}$/)?.[0] || "";
+    const path = id + "/" + photo.key + extension.toLowerCase();
+    updatePhoto(photo.key, { status: "uploading" });
     try {
-      let studentId;
-
-      const subjectIds = subjects
-        .filter((s) => selectedSubjects.includes(s.name))
-        .map((s) => s.id);
-
-      // -----------------------
-      // UPDATE STUDENT
-      // -----------------------
-      if (editingStudent) {
-        await fetch(`${API_URL}/students/${editingStudent.id}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, subject_ids: subjectIds }),
-        });
-
-        studentId = editingStudent.id;
-
-        await fetchStudents();
-        resetForm();
+      if (!photo.stored) {
+        const { error } = await bucket.upload(path, photo.file);
+        if (error) throw error;
+        updatePhoto(photo.key, { stored: true });
       }
-
-      // -----------------------
-      // CREATE STUDENT
-      // -----------------------
-      else {
-        const res = await fetch(`${API_URL}/students`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, subject_ids: subjectIds }),
-        });
-
-        const created = await res.json();
-        studentId = created.id;
-
-        const fullRes = await fetch(`${API_URL}/students`);
-        const allStudents = await fullRes.json();
-
-        const fullStudent = allStudents.find((s) => s.id === studentId);
-
-        setStudents((prev) => [...prev, fullStudent || created]);
-      }
-
-      // -----------------------
-      // UPLOAD NEW IMAGES
-      // -----------------------
-      await Promise.all(
-        images.map(async (file) => {
-          if (typeof file === "string") return;
-
-          const filePath = `${studentId}/${Date.now()}_${file.name}`;
-
-          const { error: uploadError } = await supabase.storage
-            .from("student_images")
-            .upload(filePath, file);
-
-          if (uploadError) {
-            console.error("Upload error:", uploadError);
-            return;
-          }
-
-          const { data } = supabase.storage
-            .from("student_images")
-            .getPublicUrl(filePath);
-
-          await fetch(`${API_URL}/student-images/`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              student_id: studentId,
-              image_url: data.publicUrl,
-            }),
-          });
-        })
-      );
-
-      // -----------------------
-      // DELETE REMOVED IMAGES
-      // -----------------------
-      await Promise.all(
-        deletedImages.map(async (img) => {
-          const filePath = img.image_url.split(
-            "/storage/v1/object/public/student_images/"
-          )[1];
-
-          if (!filePath) return;
-
-          const { error: deleteError } = await supabase.storage
-            .from("student_images")
-            .remove([filePath]);
-
-          if (deleteError) console.error("Delete error:", deleteError);
-
-          await fetch(`${API_URL}/student-images/${img.id}`, {
-            method: "DELETE",
-          });
-        })
-      );
-
-      resetForm();
-    } catch (err) {
-      console.error(err);
-      setError("Failed to save student.");
-    } finally {
-      await fetchStudents();
-      setLoading(false);
+      const { data } = bucket.getPublicUrl(path);
+      const [record] = await apiJSON("/student-images/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ student_id: id, image_url: data.publicUrl }),
+      });
+      updatePhoto(photo.key, { record, status: "saved" });
+    } catch {
+      updatePhoto(photo.key, { status: "failed" });
+      throw new Error(photo.file.name);
     }
-  };
+  }
+
+  /** Save the student and apply each pending image operation after confirmation. */
+  async function saveStudent(event) {
+    event.preventDefault();
+    if (busy) return;
+    if (!name.trim() || (!studentId && !selected.length)) {
+      await showFailure("Student could not be saved", "Enter a name and assign at least one class for a new student.");
+      return;
+    }
+    setBusy(true);
+    try {
+      if (!await confirmAction(studentId ? "Save student changes?" : "Add this student?", name.trim(), "Save student")) return;
+      const saved = await apiJSON(studentId ? "/students/" + studentId : "/students", {
+        method: studentId ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name.trim(), subject_ids: selected }),
+      });
+      const id = studentId ?? saved.id;
+      setStudentId(id);
+
+      const pending = photos.filter((photo) => photo.file && photo.status !== "saved");
+      const errors = [];
+      for (const [index, photo] of pending.entries()) {
+        setProgress("Uploading photo " + (index + 1) + " of " + pending.length);
+        try {
+          await uploadPhoto(id, photo);
+        } catch (failure) {
+          errors.push(failure.message);
+        }
+      }
+
+      for (const record of removals) {
+        try {
+          await apiRequest("/student-images/" + record.id, { method: "DELETE" });
+          setRemovals((current) => current.filter((item) => item.id !== record.id));
+          const path = record.image_url.split("/storage/v1/object/public/student_images/")[1];
+          if (path) {
+            const { error } = await bucket.remove([decodeURIComponent(path)]);
+            if (error) errors.push("A removed photo could not be cleared from storage.");
+          }
+        } catch {
+          errors.push("A photo could not be removed.");
+        }
+      }
+
+      await fetchStudents();
+      if (errors.length) {
+        await showFailure("Student saved. Some photo changes failed.", errors.join(" "));
+        return;
+      }
+      await showSuccess("Student saved");
+      resetForm();
+    } catch (failure) {
+      await showFailure("Could not save student", failure);
+    } finally {
+      setProgress("");
+      setBusy(false);
+    }
+  }
 
   return (
-    <div className="relative mb-6 p-4 border-2 border-black bg-white shadow-[4px_4px_0px_black]">
-      {loading && (
-        <div className="absolute inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white p-6 rounded shadow-lg text-black font-bold animate-pulse">
-            {editingStudent ? "UPDATING..." : "SAVING..."}
-          </div>
+    <form className="card mb-6" onSubmit={saveStudent}>
+      <div className="page-heading mb-4">
+        <h2>{editingStudent ? "Edit student" : "Add student"}</h2>
+        <div className="table-actions">
+          <IconAction label="Save student and photos" icon={HiCheck} variant="primary" type="submit" isDisabled={busy} />
+          <IconAction label="Cancel student edit" icon={HiX} onPress={resetForm} isDisabled={busy} />
         </div>
-      )}
-
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        {/* NAME */}
-        <div className="flex flex-col gap-1">
-          <label className="text-xs font-black uppercase">Student Name</label>
-          <input
-            placeholder="Enter name..."
-            value={name}
-            onChange={(e) => setName(e.target.value.toUpperCase())}
-            className="border-2 border-black p-2"
-          />
-        </div>
-
-        {/* SUBJECTS */}
-        <div className="flex flex-col gap-1">
-          <label className="text-xs text-black uppercase">Subjects</label>
-
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap gap-2 border-2 border-black p-2 min-h-[42px]">
-              {selectedSubjects.length === 0 && (
-                <span className="text-gray-400 text-xs">
-                  No subjects selected
-                </span>
-              )}
-
-              {selectedSubjects.map((subj) => (
-                <div
-                  key={subj}
-                  className="flex items-center gap-1 bg-black text-white px-2 py-1 text-xs font-bold"
-                >
-                  {subj}
-                  <button
-                    onClick={() =>
-                      setSelectedSubjects(
-                        selectedSubjects.filter((s) => s !== subj)
-                      )
-                    }
-                    className="ml-1 text-red-400"
-                  >
-                    ✕
-                  </button>
-                </div>
-              ))}
-            </div>
-
-            <select
-              onChange={(e) => {
-                const value = e.target.value;
-                if (!value || selectedSubjects.includes(value)) return;
-
-                setSelectedSubjects([...selectedSubjects, value]);
-                e.target.value = "";
-              }}
-              className="border-2 border-black p-2"
-            >
-              <option value="">+ Add Subject</option>
-              {subjects
-                .filter((s) => !selectedSubjects.includes(s.name))
-                .map((s) => (
-                  <option key={s.id} value={s.name}>
-                    {s.name}
-                  </option>
-                ))}
-            </select>
-          </div>
-        </div>
-
-        {/* IMAGE UPLOAD */}
-        <div className="flex flex-col gap-1">
-          <label className="text-xs font-black uppercase">
-            Upload Images ({images.length}/10)
-          </label>
-          <input
-            type="file"
-            multiple
-            accept="image/*"
-            onChange={handleImageUpload}
-            disabled={images.length >= 10}
-            className="border-2 border-black p-2"
-          />
-        </div>
-
-        {/* ACTIONS */}
-        <div className="flex flex-col justify-end gap-2">
-          <button
-            onClick={handleSave}
-            className="bg-blue-500 text-white font-bold border-2 border-black py-2"
-          >
-            {editingStudent ? "UPDATE" : "SAVE"}
-          </button>
-
-          <button
-            onClick={resetForm}
-            className="bg-white text-black font-bold border-2 border-black py-2 hover:bg-gray-200"
-          >
-            CANCEL
-          </button>
+      </div>
+      <div className="filters">
+        <label>Student name<input required value={name} disabled={busy} onChange={(event) => setName(event.target.value)} /></label>
+        <ChoicePicker label="Add class" value="" disabled={busy} placeholder="Select class"
+          onChange={(id) => { if (id) setSelected((current) => [...current, Number(id)]); }}
+          options={subjects.filter((item) => !selected.includes(item.id)).map((item) => ({ id: String(item.id), label: item.name }))} />
+        <div className="table-actions">
+          {selected.map((id) => {
+            const label = subjects.find((item) => item.id === id)?.name || String(id);
+            return (
+              <div className="status-pill inline-flex items-center gap-2" key={id}>
+                {label}
+                <IconAction label={"Remove class " + label} icon={HiX} isDisabled={busy} onPress={() => setSelected((ids) => ids.filter((value) => value !== id))} />
+              </div>
+            );
+          })}
         </div>
       </div>
 
-      {/* IMAGE PREVIEW */}
-      <div className="flex gap-2 mt-4 flex-wrap">
-        {images.map((img, i) => {
-          let src;
-          if (img instanceof File) src = URL.createObjectURL(img);
-          else if (img.image_url) src = img.image_url;
-          else src = img;
-
-          return (
-            <div key={i} className="relative">
-              <img
-                src={src}
-                className="w-12 h-12 border border-black object-cover"
-              />
-              <button
-                onClick={() => {
-                  const imgToRemove = images[i];
-
-                  if (imgToRemove.image_url) {
-                    setDeletedImages([...deletedImages, imgToRemove]);
-                  }
-
-                  setImages(images.filter((_, idx) => idx !== i));
-                }}
-                className="absolute -top-1 -right-1 bg-black text-white text-[10px] px-1"
-              >
-                X
-              </button>
-            </div>
-          );
-        })}
+      <div className="photo-toolbar">
+        <label className="control photo-picker">
+          <HiPhotograph aria-hidden="true" /> Add photos
+          <input aria-label="Add photos" type="file" multiple accept="image/*" disabled={busy || photos.length >= MAX_PHOTOS} onChange={addPhotos} />
+        </label>
+        <span className="muted">{photos.length} of {MAX_PHOTOS}</span>
       </div>
+      <p role="status" className="muted mt-2">{progress}</p>
+      <div className="photo-grid">
+        {photos.map((photo) => <PhotoTile key={photo.key} photo={photo} busy={busy} onRemove={removePhoto} />)}
+      </div>
+    </form>
+  );
+}
 
-      {error && <p className="text-red-500 text-xs font-bold mt-2">{error}</p>}
+/** Show a photo preview with the queued, uploading, saved or failed state. */
+function PhotoTile({ photo, busy, onRemove }) {
+  const image = useRef(null);
+  const file = photo.file;
+  useEffect(() => {
+    if (!file || !image.current) return;
+    const preview = URL.createObjectURL(file);
+    image.current.src = preview;
+    return () => URL.revokeObjectURL(preview);
+  }, [file]);
+  const statuses = { queued: "Ready", uploading: "Uploading", saved: "Saved", failed: "Retry on save" };
+  const label = file?.name || "Student photo";
+  return (
+    <div className="photo-card">
+      <img ref={image} src={file ? undefined : photo.record?.image_url} alt={label} />
+      {!busy && <div className="photo-remove"><IconAction label={"Remove " + label} icon={HiTrash} onPress={() => onRemove(photo)} /></div>}
+      {photo.status === "uploading" && <span className="upload-ring" aria-hidden="true" />}
+      <div className="photo-status" data-status={photo.status}>{statuses[photo.status]}</div>
     </div>
   );
 }

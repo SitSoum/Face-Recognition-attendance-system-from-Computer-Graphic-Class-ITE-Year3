@@ -1,98 +1,55 @@
-import { TbTrashXFilled, TbEdit } from "react-icons/tb";
+import { HiPencil, HiTrash } from "react-icons/hi";
+import IconAction from "../IconAction";
+import RowDetails from "../RowDetails";
 
-export function StudentTable({
-  students,
-  loading,
-  openEditForm,
-  setDeleteId,
-}) {
+/** Show the students' roster links and photos. Secondary fields collapse on tablets. */
+export function StudentTable({ students, loading, openEditForm, onDelete }) {
   return (
-    <div className="bg-white border-2 border-black shadow-[6px_6px_0px_black] w-full overflow-x-auto">
-      <table className="w-full text-sm min-w-[700px]">
-        <thead className="border-b-2 border-black bg-gray-200">
-          <tr>
-            <th className="p-2 text-left">Name</th>
-            <th className="p-2 text-center">Subjects</th>
-            <th className="p-2">Images</th>
-            <th className="p-2">Actions</th>
-          </tr>
+    <div className="table-frame">
+      <table className="data-table student-table">
+        <thead>
+          <tr><th scope="col">Name</th><th scope="col" className="wide-cell">Classes</th><th scope="col" className="wide-cell">Images</th><th scope="col">Actions</th></tr>
         </thead>
-
         <tbody>
-          {loading
-            ? Array.from({ length: 5 }).map((_, i) => (
-                <tr key={i}>
-                  <td className="p-2">
-                    <div className="h-4 bg-gray-300 animate-pulse rounded w-32"></div>
-                  </td>
-                  <td className="p-2">
-                    <div className="h-4 bg-gray-300 animate-pulse rounded w-40 mx-auto"></div>
-                  </td>
-                  <td className="p-2">
-                    <div className="h-4 bg-gray-300 animate-pulse rounded w-24"></div>
-                  </td>
-                  <td className="p-2">
-                    <div className="h-4 bg-gray-300 animate-pulse rounded w-24 mx-auto"></div>
-                  </td>
-                </tr>
-              ))
-            : students.map((s) => (
-                <tr key={s.id} className="border-b">
-                  {/* Name */}
-                  <td className="p-2 font-bold">{s.name}</td>
-
-                  {/* Subjects */}
-                  <td className="p-2 text-center">
-                    {s.subjects?.length > 0
-                      ? s.subjects.map((sub) => sub.name).join(", ")
-                      : "-"}
-                  </td>
-
-                  {/* Images */}
-                  <td className="p-2">
-                    <div className="flex gap-1 justify-center">
-                      {(s.images || []).slice(0, 3).map((img, i) => (
-                        <img
-                          key={i}
-                          src={img.image_url || img}
-                          className="w-8 h-8 sm:w-10 sm:h-10 border object-cover"
-                          alt="student"
-                        />
-                      ))}
-                    </div>
-                  </td>
-
-                  {/* Actions */}
-                  <td className="p-2">
-                    <div className="flex flex-col sm:flex-row gap-2 justify-center items-center">
-                      <button
-                        onClick={() => openEditForm(s)}
-                        className="px-2 border border-black text-xs sm:text-sm text-teal-600 flex items-center gap-1"
-                      >
-                        <TbEdit /> EDIT
-                      </button>
-
-                      <button
-                        onClick={() => setDeleteId(s.id)}
-                        className="px-2 border border-black text-xs sm:text-sm text-red-600 flex items-center gap-1"
-                      >
-                        <TbTrashXFilled /> DELETE
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-
-          {/* Empty state */}
-          {!loading && students.length === 0 && (
-            <tr>
-              <td colSpan="4" className="p-4 text-center text-gray-400">
-                No data
-              </td>
-            </tr>
-          )}
+          {students.map((student) => {
+            const classes = student.subjects?.map((subject) => subject.name).join(", ") || "—";
+            const images = student.images || [];
+            return (
+              <tr key={student.id}>
+                <td>
+                  <strong>{student.name}</strong>
+                  <RowDetails label={student.name}>
+                    <div>Classes: {classes}</div>
+                    <StudentImages images={images} />
+                  </RowDetails>
+                </td>
+                <td className="wide-cell">{classes}</td>
+                <td className="wide-cell"><StudentImages images={images} /></td>
+                <td>
+                  <div className="table-actions">
+                    <IconAction label={"Edit " + student.name} icon={HiPencil} onPress={() => openEditForm(student)} />
+                    <IconAction label={"Archive " + student.name} icon={HiTrash} variant="danger" onPress={() => onDelete(student)} />
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+          {(loading || students.length === 0) && <tr><td colSpan={4}>{loading ? "Loading students…" : "No students found."}</td></tr>}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+/** Render up to three roster photo thumbnails from the supplied image records. */
+function StudentImages({ images }) {
+  if (!images.length) return <span className="muted">No images</span>;
+  return (
+    <div className="student-images">
+      {images.slice(0, 3).map((image, index) => (
+        <img key={image.id || index} src={image.image_url || image} loading="lazy" alt={"Student photo " + (index + 1)} />
+      ))}
+      {images.length > 3 && <span>+{images.length - 3}</span>}
     </div>
   );
 }

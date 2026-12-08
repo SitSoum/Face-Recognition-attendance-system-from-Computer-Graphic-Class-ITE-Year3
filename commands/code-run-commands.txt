@@ -1,0 +1,48 @@
+IMPORTANT COMMANDS (PowerShell on Windows)
+
+Run API commands with the services started. Replace the sample class ID and dates.
+
+Health and class directory
+  $api = "http://localhost:8000"
+  Invoke-RestMethod "$api/health"
+  Invoke-RestMethod "$api/ready"
+  Invoke-RestMethod "$api/subjects?include_archived=true"
+
+Attendance preview and Excel export
+  $classId = 1
+  $start = "2026-12-01"
+  $end = "2026-12-08"
+  $query = "subject_id=$classId&start_date=$start&end_date=$end"
+  Invoke-RestMethod "$api/attendance?$query"
+  Invoke-WebRequest "$api/attendance/export?$query" -OutFile ".\attendance-example.xlsx"
+
+Rebuild this class's face database from its enrolled student images
+  Invoke-RestMethod "$api/students/update-face-db/subject/$classId" -Method Post
+  Invoke-RestMethod "$api/students/update-face-db/progress/$classId"
+
+Backend checks (from backend-go)
+  go test ./...
+  go vet ./...
+  go build ./...
+
+Frontend production build (from frontend)
+  npm.cmd run build
+
+Python syntax checks (from backend-gpu)
+  .\.venv\Scripts\python.exe -m compileall -q app main.py
+
+/ready is provided by the Go entry point. In Python-only mode use /health.
+
+Class schedule preview and conversion (class must have saved times)
+  Invoke-RestMethod "$api/subjects/$classId/schedule?on=$start"
+  $local = '{"local":"2026-12-01T08:00:00"}'
+  Invoke-RestMethod "$api/subjects/$classId/schedule/convert" -Method Post -ContentType "application/json" -Body $local
+  $utc = '{"utc":"2026-12-01T01:00:00Z"}'
+  Invoke-RestMethod "$api/subjects/$classId/schedule/convert" -Method Post -ContentType "application/json" -Body $utc
+
+Schedules use the configured IANA zone (default Asia/Phnom_Penh).
+An end time earlier than the start time belongs to the following local day.
+The grace period starts at the scheduled start. A recorded check-in through
+the grace cutoff is Present. Subsequent check-ins before end time are Late.
+Class schedules are stored in backend-gpu\.local\class-schedules.sqlite3.
+Set ATTENDANCE_SCHEDULE_DB before starting Python to use a different path.

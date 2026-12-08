@@ -49,6 +49,29 @@ yolo_arcface_face_recognition_attendance_system/
 
 * Supabase
 
+## Windows commands
+
+- [Setup and installations](commands/setup.txt)
+- [Start the backend and frontend](commands/spinup.txt)
+- [Run model rebuilds, exports, and checks](commands/code-run-commands.txt)
+
+The Go HTTP entry point is in backend-go/cmd/attendance. Its configuration
+and routing live under backend-go/internal. It serves health and readiness
+and forwards the app API to the existing Python service. The Python service
+owns Supabase access, workbook generation and YOLO/ArcFace inference.
+
+To export, open **Attendance**, select a class and date range, then choose
+**Load records** and **Export Excel**. The workbook contains a register and a
+check-in log. Blank register cells mean there is no saved mark for that student
+and date. Dates come from saved attendance records and times display in UTC.
+
+In **Classes**, set the start time, end time, time zone and grace period.
+An end before the start belongs to the next local day. Scheduled classes
+accept check-ins during the class session and classify them as late after the
+grace cutoff. Use the date picker under the schedule to preview UTC times.
+The backend stores schedules in its local SQLite file. Set
+ATTENDANCE_SCHEDULE_DB to choose a persistent location per deployment.
+
 ## Getting Started
 
 ### 1. Clone the Repository
@@ -90,7 +113,7 @@ Example:
 
 ```env
 SUPABASE_URL=your_supabase_url
-SUPABASE_KEY=your_supabase_key
+SUPABASE_SERVICE_KEY=your_supabase_service_key
 ```
 
 Do not commit `.env` files to GitHub.

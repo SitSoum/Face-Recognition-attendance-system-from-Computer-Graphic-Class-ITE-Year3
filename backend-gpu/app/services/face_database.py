@@ -2,8 +2,7 @@
 import os
 import cv2
 import numpy as np
-from ultralytics import YOLO
-from insightface.app import FaceAnalysis
+from threading import Lock
 
 # ----------------------------
 # CONFIG
@@ -19,10 +18,36 @@ SIMILARITY_THRESHOLD = 0.65
 # ----------------------------
 # LOAD MODELS
 # ----------------------------
-detector = YOLO("yolov8n-face-lindevs.pt")
-detector.to("cuda")
-arcface_app = FaceAnalysis(name='buffalo_l')
-arcface_app.prepare(ctx_id=0)
+model_lock = Lock()
+_detector = None
+_arcface = None
+
+
+def get_detector():
+    """Initialize the CUDA YOLO model on demand and reuse it for face detection."""
+    global _detector
+    with model_lock:
+        if _detector is None:
+            from ultralytics import YOLO
+
+            weights = os.path.join(os.path.dirname(__file__), "..", "..", "yolov8n-face-lindevs.pt")
+            _detector = YOLO(os.path.abspath(weights)).to("cuda")
+        return _detector
+
+
+def get_arcface():
+    """Initialize ArcFace on demand and return the shared embedding model."""
+    global _arcface
+    with model_lock:
+        if _arcface is None:
+            from insightface.app import FaceAnalysis
+
+            model = FaceAnalysis(name="buffalo_l")
+            model.prepare(ctx_id=0)
+            _arcface = model
+        return _arcface
+
+
 
 # ----------------------------
 # HELPER FUNCTIONS
@@ -36,6 +61,8 @@ def compute_face_quality(face_img):
 
 
 def crop_faces_from_raw(raw_folder=RAW_FOLDER, save_folder=YOLO_FACE_FOLDER, expand_ratio=EXPAND_RATIO):
+    """Read a directory of student images and write detected crops to the output folder."""
+    detector = get_detector()
     os.makedirs(save_folder, exist_ok=True)
     
     for student_id in os.listdir(raw_folder):
@@ -70,6 +97,8 @@ def crop_faces_from_raw(raw_folder=RAW_FOLDER, save_folder=YOLO_FACE_FOLDER, exp
 
 
 def get_face_embeddings_from_folder(face_folder=YOLO_FACE_FOLDER, top_n=TOP_N_FACES):
+    """Return up to top_n quality-ranked embeddings for each student folder."""
+    arcface_app = get_arcface()
     db = {}
     for student_folder_name in os.listdir(face_folder):
         student_path = os.path.join(face_folder, student_folder_name)
@@ -113,7 +142,10 @@ def get_face_embeddings_from_folder(face_folder=YOLO_FACE_FOLDER, top_n=TOP_N_FA
 # RECOGNITION
 # ----------------------------
 def recognize_face_from_crop(face_crop, db, threshold=SIMILARITY_THRESHOLD):
-    faces = arcface_app.get(face_crop)
+    """Return the matching student ID, name and similarity for a crop and class model."""
+    if not db:
+        return None, None, 0.0
+    faces = get_arcface().get(face_crop)
     if len(faces) == 0:
         return None, None, 0.0  # student_id, name, score
 

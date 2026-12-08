@@ -1,6 +1,6 @@
 import cv2
 from app.services.face_database import (
-    detector,
+    get_detector,
     recognize_face_from_crop,
     EXPAND_RATIO,
     CONF_THRESHOLD,
@@ -61,6 +61,8 @@ def get_cached_face_db(subject_id: int):
 # STREAM FUNCTION
 # ----------------------------
 def get_video_stream(subject_id: int, subject_name: str, ip: str = None):
+    """Yield annotated multipart camera frames for the identified class."""
+    detector = get_detector()
     if ip:
         print(f"Using IP camera: {ip}")
         cap = cv2.VideoCapture(f"http://{ip}/video", cv2.CAP_FFMPEG)

@@ -1,9 +1,12 @@
 # app/routers/student_router.py
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 from app.services.supabase_client import supabase
-from app.utils import process_face_db, progress_store
+from app.utils import process_face_db, progress_store, update_progress
+from app.services.subjects import get_subject_by_id
+from threading import Lock
+import logging
 
 import os
 import numpy as np
@@ -27,7 +30,7 @@ def get_students():
             name,
             student_images(*),
             student_subject(
-                subjects(id, name)
+                subjects(id, name, deleted)
             )
         """
         )
@@ -79,23 +82,39 @@ def add_student(item: StudentItem):
 # UPDATE student
 @router.put("/{student_id}")
 def update_student(student_id: int, item: StudentItem):
+    """Update a student and change active class links while preserving archived links."""
+    existing = (
+        supabase.table("student_subject")
+        .select("subject_id, subjects(deleted)")
+        .eq("student_id", student_id)
+        .execute()
+        .data
+    )
+    current_ids = {row["subject_id"] for row in existing}
+    active_ids = {
+        row["subject_id"] for row in existing if (row.get("subjects") or {}).get("deleted") is False
+    }
+    wanted_ids = set(item.subject_ids)
+    new_ids = wanted_ids - current_ids
+    if new_ids:
+        active_new = (
+            supabase.table("subjects").select("id")
+            .in_("id", sorted(new_ids)).eq("deleted", False).execute().data
+        )
+        if {row["id"] for row in active_new} != new_ids:
+            raise HTTPException(422, "Students can only be added to active classes.")
+        supabase.table("student_subject").insert([
+            {"student_id": student_id, "subject_id": subject_id} for subject_id in sorted(new_ids)
+        ]).execute()
 
-    supabase.table("students").update({"name": item.name}).eq(
-        "id", student_id
-    ).execute()
-
-    # remove old subjects
-    supabase.table("student_subject").delete().eq(
-        "student_id", student_id
-    ).execute()
-
-    # insert new subjects
-    for sid in item.subject_ids:
-        supabase.table("student_subject").insert(
-            {"student_id": student_id, "subject_id": sid}
+    removed_ids = active_ids - wanted_ids
+    if removed_ids:
+        supabase.table("student_subject").delete().eq("student_id", student_id).in_(
+            "subject_id", sorted(removed_ids)
         ).execute()
-
+    supabase.table("students").update({"name": item.name}).eq("id", student_id).execute()
     return {"updated": True}
+
 
 
 # SOFT DELETE
@@ -109,17 +128,37 @@ def delete_student(student_id: int):
 
 
 # 🚀 START face DB update (background)
+face_job_lock = Lock()
+running_face_jobs = set()
+
+
+def run_face_job(subject_id: int):
+    """Run a queued class model rebuild, publishing failures and releasing its job slot."""
+    try:
+        process_face_db(subject_id)
+    except Exception:
+        logging.exception("Could not rebuild face model for class %s", subject_id)
+        update_progress(subject_id, "failed", 0, 0, "Model rebuild failed. Check the backend log.")
+    finally:
+        with face_job_lock:
+            running_face_jobs.discard(subject_id)
+
+
 @router.post("/update-face-db/subject/{subject_id}")
 def update_face_db(subject_id: int, bg: BackgroundTasks):
-    bg.add_task(process_face_db, subject_id)
+    """Queue one rebuild per active class ID and return its accepted status."""
+    if not get_subject_by_id(subject_id):
+        raise HTTPException(404, "Active class not found.")
+    with face_job_lock:
+        if subject_id in running_face_jobs:
+            raise HTTPException(409, "A model rebuild is already running for this class.")
+        running_face_jobs.add(subject_id)
+        update_progress(subject_id, "queued", 0, 0, "Model rebuild queued.")
+    bg.add_task(run_face_job, subject_id)
+    return {"status": "Processing started in background", "subject_id": subject_id}
 
-    return {
-        "status": "Processing started in background",
-        "subject_id": subject_id
-    }
 
 
-# 📊 GET progress
 @router.get("/update-face-db/progress/{subject_id}")
 def get_progress(subject_id: int):
     return {

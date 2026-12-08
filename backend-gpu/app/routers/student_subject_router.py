@@ -43,15 +43,30 @@ def remove_student_from_subject(item: StudentSubjectItem):
 # ----------------------------
 @router.get("/subject/{subject_id}")
 def get_students_in_subject(subject_id: int):
-    res = supabase.table("student_subject").select("""
-        student:students(
-            id,
-            name
+    """Return a de-duplicated, sorted roster of active students for the class ID."""
+    students = {}
+    offset = 0
+    page_size = 500
+    while True:
+        page = (
+            supabase.table("student_subject")
+            .select("student:students!inner(id,name)")
+            .eq("subject_id", subject_id)
+            .eq("student.deleted", False)
+            .order("student_id")
+            .range(offset, offset + page_size - 1)
+            .execute()
+            .data
         )
-    """).eq("subject_id", subject_id).execute()
+        for row in page:
+            student = row["student"]
+            students[student["id"]] = student
+        if len(page) < page_size:
+            break
+        offset += len(page)
+    return {"students": sorted(students.values(), key=lambda student: (student["name"].casefold(), student["id"]))}
 
-    students = [row["student"] for row in res.data if row.get("student")]
-    return {"students": students}
+
 
 # ----------------------------
 # GET SUBJECTS FOR STUDENT

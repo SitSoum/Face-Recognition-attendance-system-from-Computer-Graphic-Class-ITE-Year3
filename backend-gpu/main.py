@@ -1,4 +1,6 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from httpx import RequestError
 from app.routes import router
 from app.routers.subject_router import router as subject_router
 from app.routers.student_router import router as student_router
@@ -16,6 +18,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+@app.exception_handler(RequestError)
+async def handle_data_connection_failure(_request: Request, _error: RequestError):
+    """Report an unavailable upstream data service without exposing connection details."""
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Could not reach the attendance data service. Check the Supabase connection."},
+    )
+
+
 app.include_router(router)
 app.include_router(subject_router)
 app.include_router(student_router)

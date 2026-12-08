@@ -1,0 +1,26 @@
+START THE APP (PowerShell on Windows)
+
+Open three terminals in the project folder.
+
+Terminal 1  Python service
+  cd backend-gpu
+  .\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8001
+
+Terminal 2  Go HTTP server
+  cd backend-go
+  $env:ATTENDANCE_WORKER_URL = "http://127.0.0.1:8001"
+  $env:ATTENDANCE_FRONTEND_ORIGIN = "http://localhost:5173"
+  $env:ATTENDANCE_LISTEN_ADDR = "127.0.0.1:8000"
+  go run ./cmd/attendance
+
+Terminal 3  React frontend
+  cd frontend
+  $env:VITE_API_URL = "http://localhost:8000"
+  npm.cmd run dev -- --host localhost --port 5173 --strictPort
+
+Open http://localhost:5173. Use localhost consistently for the frontend origin.
+Press Ctrl+C in each terminal to stop the services.
+
+Python-only mode
+  Skip terminal 2 and run the terminal 1 command with --port 8000.
+  Start the frontend using the same terminal 3 command.
